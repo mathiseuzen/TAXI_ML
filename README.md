@@ -8,9 +8,15 @@ Reposition an idle taxi between city zones to increase expected passenger pickup
 
 ## Data
 
-Open dataset: **NYC Taxi Trip Records** (New York yellow and green taxi trips).
+Open dataset: **NYC Taxi Trip Records**, yellow and green taxis, monthly files in PARQUET format, January 2022 to September 2026.
 
-Raw files are not versioned (see `.gitignore`): download them and place them locally before running the pipeline.
+Data is not versioned on GitHub (see `.gitignore`). To download it into `data/raw/`:
+
+```bash
+python scripts/download_data.py
+```
+
+Files already downloaded are skipped. Reference documents (data dictionaries) are in `docs/reference/`.
 
 ## Formulation
 
@@ -43,7 +49,11 @@ Raw files are not versioned (see `.gitignore`): download them and place them loc
 ```
 TAXI_ML/
 ├── README.md
-└── .gitignore
+├── .gitignore
+├── scripts/
+│   └── download_data.py
+├── docs/
+│   └── reference/      # data dictionaries (PDF)
+└── data/               # not versioned
+    └── raw/
 ```
-
-The structure will be extended as the project progresses.
