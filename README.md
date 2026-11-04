@@ -1,44 +1,44 @@
-# TAXI_ML — Répartition intelligente des taxis
+# TAXI_ML — Smart Taxi Dispatch and Repositioning
 
-Projet de Machine Learning qui vise à prédire **où un taxi libre doit se rendre** pour maximiser ses courses et limiter les trajets à vide et les temps d'attente.
+A Machine Learning project that aims to predict **where an idle taxi should go** to maximize passenger pickups while limiting empty travel and waiting time.
 
-## Problème
+## Problem
 
-Repositionner un taxi inoccupé entre les zones de la ville afin d'augmenter le nombre de prises en charge attendues, tout en limitant les trajets à vide.
+Reposition an idle taxi between city zones to increase expected passenger pickups, while limiting empty travel.
 
-## Données
+## Data
 
-Dataset ouvert : **NYC Taxi Trip Records** (courses de taxis jaunes et verts de New York).
+Open dataset: **NYC Taxi Trip Records** (New York yellow and green taxi trips).
 
-Les fichiers bruts ne sont pas versionnés (voir `.gitignore`) : les télécharger et les placer en local avant d'exécuter le pipeline.
+Raw files are not versioned (see `.gitignore`): download them and place them locally before running the pipeline.
 
 ## Formulation
 
-| Élément | Description |
+| Element | Description |
 |---|---|
-| **État** | Zone actuelle, heure de la journée, demande historique par zone, temps d'attente estimé |
-| **Actions** | Rester sur place ou se déplacer vers une zone voisine accessible |
-| **Récompense** | Revenu simulé des courses − coûts de repositionnement − coûts d'attente − coûts d'exploitation |
+| **State** | Current zone, time of day, historical zone demand, estimated idle time |
+| **Actions** | Stay in place, or move to a feasible neighboring zone |
+| **Reward** | Simulated fare income − repositioning cost − waiting cost − operating cost |
 
-## Plan de travail
+## Work Plan
 
-1. **Agrégation** : regrouper les courses par créneau horaire et par zone.
-2. **Simulateur** : construire un simulateur par zones, avec des hypothèses explicites sur les prises en charge et les temps de trajet.
-3. **Politique** : entraîner une politique de repositionnement (apprentissage par renforcement ou méthode équivalente).
-4. **Évaluation** : tester sur des dates postérieures à celles d'entraînement, pour éviter toute fuite temporelle.
+1. **Aggregation**: group trips by time slot and zone.
+2. **Simulator**: build a zone-based simulator with explicit pickup and travel assumptions.
+3. **Policy**: train a repositioning policy (reinforcement learning or an equivalent method).
+4. **Evaluation**: test on dates later than the training period, to avoid temporal leakage.
 
 ## Baselines
 
-- **Rester sur place** : le taxi ne bouge jamais.
-- **Zone la plus demandée** : le taxi se rend vers la zone ayant le plus de demande historique.
+- **Stay-put**: the taxi never moves.
+- **Highest-demand zone**: the taxi moves toward the zone with the most historical demand.
 
-## Questions d'analyse
+## Analysis Questions
 
-- Comment la politique change-t-elle pendant les heures de pointe ?
-- Quelle est la sensibilité des résultats aux coûts de déplacement ?
-- Quels aspects de la demande ne peuvent pas être observés à partir des courses terminées (demande non servie, clients qui renoncent, etc.) ?
+- How does the policy change during rush hour?
+- How sensitive are the results to travel costs?
+- Which aspects of demand cannot be observed from completed trips (unmet demand, riders who give up, etc.)?
 
-## Structure du projet
+## Repository Structure
 
 ```
 TAXI_ML/
@@ -46,4 +46,4 @@ TAXI_ML/
 └── .gitignore
 ```
 
-La structure sera complétée au fil du projet.
+The structure will be extended as the project progresses.
