@@ -65,6 +65,8 @@ Noise: over five other seeds (1 to 5), the net income varies by about ±0.4 USD 
 - **Test:** B2 is clearly ahead, by about 11.4 USD per hour. Its income rises by 42 % between train and test, while B1's rises by 9 %.
 - **This differs from the per-trip comparison in 04**, where B1 was ahead by about 8 USD per trip. The reason is time: 04 compares fares per trip, and the simulator compares income per hour. The empty drive costs both money and time.
 
+**By hour of day** (`reports/figures/simulator_baselines_by_hour.png`, made by `scripts/plot_simulator.py`). B1 is ahead at night, roughly from 0 h to 5 h, where a stay-put taxi starves in a low-demand zone (0.7 to 1.6 trips per hour on train). From about 6 h to 23 h, B2 is ahead or equal, because the empty drive costs more time than the better zone brings. The shape is the same on train and test; on test, B2 is ahead of B1 for almost the whole day. The hourly curves are noisier than the daily means (3,000 taxis spread over 24 hours), and the dips of B1 follow the hours where its target zone changes, so small bumps should not be over-read.
+
 **Why B2 rises so much on test:** `α` is fixed, so more pickups in a zone directly mean more trips for the single taxi. Demand is higher in 2025-2026 than in 2022-2024 (48.1 million trips in 2025 against 39.1 million in 2022). A stay-put taxi stranded in a low-demand zone gains the most. B1 goes to zones that are already busy, so extra demand helps it less. In reality the fleet and the competition may have changed too, which the simulator does not know.
 
 ## Limits
@@ -81,6 +83,7 @@ Noise: over five other seeds (1 to 5), the net income varies by about ±0.4 USD 
 ```bash
 python scripts/build_transitions.py   # once, after build_aggregates.py
 python scripts/run_simulator.py       # writes reports/simulator_baselines_by_hour.csv
+python scripts/plot_simulator.py      # writes reports/figures/simulator_baselines_by_hour.png
 ```
 
 The run takes a few seconds. It checks that staying put costs nothing, and that the calibration gives 2 trips per hour on the train parameters.
