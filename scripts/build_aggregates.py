@@ -16,6 +16,7 @@ import pyarrow.parquet as pq
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = ROOT / "data" / "raw"
 OUT = ROOT / "data" / "processed" / "yellow_demand_hourly.parquet"
+OUT_FLOWS = ROOT / "data" / "processed" / "yellow_flows_hourly.parquet"
 
 EXCLUDED_ZONES = [1, 264, 265]  # Newark, Unknown, Outside of NYC (see 01-data-cleaning.md)
 TRAIN_YEARS = (2022, 2023, 2024)  # test = 2025 and 2026
@@ -72,6 +73,13 @@ def clean_file(path, year, month):
     df["weekday"] = df["pickup_ts"].dt.dayofweek.astype(np.int8)  # 0 = Monday
     report["rows_kept"] = len(df)
 
+    # Flows: pickup zone -> dropoff zone per slot. Same rows as the demand table, one more key.
+    flows = (
+        df.groupby(["pickup_date", "hour", "weekday", "pu_zone", "do_zone"], sort=False)
+        .size()
+        .reset_index(name="trips")
+    )
+
     agg = (
         df.groupby(["pickup_date", "hour", "weekday", "pu_zone"], sort=False)
         .agg(
@@ -83,7 +91,14 @@ def clean_file(path, year, month):
         )
         .reset_index()
     )
-    return agg, report
+    return agg, flows, report
+
+
+def add_year_split(table):
+    table["year"] = pd.to_datetime(table["pickup_date"]).dt.year.astype(np.int16)
+    table["split"] = np.where(table["year"].isin(TRAIN_YEARS), "train", "test")
+    table["pickup_date"] = pd.to_datetime(table["pickup_date"])
+    return table
 
 
 def main():
@@ -92,32 +107,35 @@ def main():
         print("No yellow files found in data/raw/. Run scripts/download_data.py first.")
         return 1
 
-    pieces, totals = [], {}
+    pieces, flow_pieces, totals = [], [], {}
     for path in files:
         year, month = (int(p) for p in path.stem.split("_")[-1].split("-"))
-        agg, report = clean_file(path, year, month)
+        agg, flows, report = clean_file(path, year, month)
         pieces.append(agg)
+        flow_pieces.append(flows)
         for key, value in report.items():
             totals[key] = totals.get(key, 0) + value
         print(f"{path.name}: {report['rows_kept']:,} trips kept")
 
-    table = pd.concat(pieces, ignore_index=True)
-    table["year"] = pd.to_datetime(table["pickup_date"]).dt.year.astype(np.int16)
-    table["split"] = np.where(table["year"].isin(TRAIN_YEARS), "train", "test")
-    table["pickup_date"] = pd.to_datetime(table["pickup_date"])
+    table = add_year_split(pd.concat(pieces, ignore_index=True))
+    flows = add_year_split(pd.concat(flow_pieces, ignore_index=True))
 
-    # Sanity check: every kept trip is counted exactly once.
-    assert int(table["trips"].sum()) == totals["rows_read"] - totals["outside_month"] \
-        - totals["excluded_pickup_zone"] - totals["duration_not_positive"], "trip count mismatch"
+    # Sanity check: every kept trip is counted exactly once, in both tables.
+    kept = totals["rows_read"] - totals["outside_month"] \
+        - totals["excluded_pickup_zone"] - totals["duration_not_positive"]
+    assert int(table["trips"].sum()) == kept, "trip count mismatch"
+    assert int(flows["trips"].sum()) == kept, "flow trip count mismatch"
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     table.to_parquet(OUT, index=False)
+    flows.to_parquet(OUT_FLOWS, index=False)
 
     print("\nRows removed or changed, all files:")
     for key in ["rows_read", "outside_month", "excluded_pickup_zone", "duration_not_positive",
                 "distance_not_positive", "fare_not_positive"]:
         print(f"  {key:24s} {totals[key]:>14,}")
     print(f"\nSaved {len(table):,} rows to {OUT}")
+    print(f"Saved {len(flows):,} rows to {OUT_FLOWS}")
     return 0
 
 

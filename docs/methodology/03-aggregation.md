@@ -32,7 +32,7 @@ Keeping the counts `fare_n` and `distance_n` next to the sums matters: a slot wh
 | Sum `trips` as a count of rows | **Apply** | Demand is the number of pickups. |
 | Empty distance and fare are excluded from their sums and counts | **Apply** | Zero or negative values were blanked in the cleaning step; see [01-data-cleaning](01-data-cleaning.md). |
 | Train/test split by year: 2022 to 2024 train, 2025 and 2026 test | **Apply** | The test period is later than the training period, so the model is never evaluated on data it has seen. This is the split the work plan asks for. |
-| Dropoff zone in the table | **Not yet** | The current table only has pickup zones. See the open point below. |
+| Dropoff zone kept in a second table of flows | **Apply** | The simulator needs to know where a taxi ends up. The demand table stays pickup-only; the flows table adds the dropoff zone. See below. |
 
 ## Verified figures
 
@@ -65,6 +65,31 @@ Trips per split:
 
 The script asserts that the sum of `trips` equals the rows read, minus those removed by the first three rules. If the assertion fails, the script stops and writes nothing. This catches a row that is counted twice, or lost in a join or a filter.
 
-## Open point: the dropoff zone
+## Second table: flows (pickup zone → dropoff zone)
 
-[02-features](02-features.md) lists `DOLocationID` as kept, because the simulator needs to know where a taxi ends up. The current aggregation does not store it: the table is grouped by pickup zone only. Adding it means a second table of flows (pickup zone → dropoff zone, per hour), which is larger. This must be decided before the simulator is written.
+[02-features](02-features.md) keeps `DOLocationID` because the simulator needs to know where a taxi ends up. It is stored in a separate table, `data/processed/yellow_flows_hourly.parquet`, built by the same script from the same cleaned trips:
+
+| Column | Meaning |
+|---|---|
+| `pickup_date`, `hour`, `weekday` | Same meaning as in the demand table. |
+| `pu_zone` | TLC zone ID of the pickup. |
+| `do_zone` | TLC zone ID of the dropoff. Set to -1 when the dropoff is in an excluded zone (Newark, Unknown, Outside of NYC), so the trip still counts as demand. |
+| `trips` | Number of trips with this pickup zone, dropoff zone and slot. |
+| `year`, `split` | As in the demand table. |
+
+The demand table is not changed. Its `trips` equal the sum of the flows over `do_zone` (checked after the build, not by the script).
+
+Why a separate table: the flows table is about 15 times larger than the demand table (one row per slot and pickup–dropoff pair, not per slot and pickup zone), so the simulator reads it only when it needs destinations.
+
+## Verified figures (flows)
+
+| Check | Value |
+|---|---|
+| Rows in the flows table | 75,884,315 |
+| Sum of `trips` | 199,143,476 (equal to the demand table and to the trips kept by cleaning) |
+| Duplicate keys (date, hour, weekday, pickup zone, dropoff zone) | 0 |
+| Distinct dropoff zones (including -1) | 261 |
+| Trips with dropoff set to -1 | 1,584,276 |
+| Trips per split | train 117,972,991; test 81,170,485 |
+
+Consistency: summing the flows over `do_zone` gives the demand table's `trips` for every (date, hour, weekday, pickup zone) key.
