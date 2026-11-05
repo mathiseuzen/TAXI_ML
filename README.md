@@ -76,7 +76,10 @@ TAXI_ML/
 │   ├── download_data.py          # download the monthly files into data/raw/
 │   ├── build_aggregates.py       # clean the trips and build the demand and flows tables
 │   ├── zone_pair_distance.py     # average trip distance per (pickup zone, dropoff zone) pair
-│   ├── baselines.py              # the two baselines, compared by year
+│   ├── baselines.py              # the two baselines, compared by year (per trip)
+│   ├── build_transitions.py      # flows table compacted into a pickup-to-dropoff transition table
+│   ├── simulator.py              # zone-level taxi simulator
+│   ├── run_simulator.py          # the two baselines replayed in the simulator
 │   ├── plot_zone_distribution.py
 │   └── plot_hourly_demand.py
 ├── docs/
@@ -86,9 +89,9 @@ TAXI_ML/
 │   └── figures/        # generated charts (PNG)
 └── data/               # not versioned
     ├── raw/            # monthly TLC files and taxi_zone_lookup.csv
-    └── processed/      # demand, flows and zone-pair distance tables (Parquet)
+    └── processed/      # demand, flows, transitions and zone-pair distance tables (Parquet)
 ```
 
 ## Methodology Notes
 
-In `docs/methodology/`: `01-data-cleaning.md`, `02-features.md`, `03-aggregation.md`, `04-baseline.md`.
+In `docs/methodology/`: `01-data-cleaning.md`, `02-features.md`, `03-aggregation.md`, `04-baseline.md`, `05-simulator.md`.

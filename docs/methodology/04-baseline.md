@@ -77,7 +77,7 @@ The B1 advantage comes mainly from **fare level**, not from more pickups. A taxi
 ## What the comparison does not measure
 
 - **Competition.** A zone's pickups are shared among all taxis there. The value of a zone is therefore an upper bound for one taxi.
-- **Waiting time.** B1 can wait at the destination before a pickup, which is not counted. This favours B1 in the figures.
+- **Waiting time and driving time.** The values are per trip: the time spent driving to the zone and waiting there is not counted. This favours B1 in the figures. The simulator ([05-simulator](05-simulator.md)) counts it and compares income per hour; there B1 and B2 are almost equal on train and B2 is clearly ahead on test.
 - **Dispatch frequency.** The values are per trip. A taxi that moves once and drives the rest of the slot is not represented.
 - **Choice of zone with the cost.** B1 is chosen without the cost, so it may not be the best zone once the cost is included. The policy (step 4 of the work plan) is expected to do this.
 
