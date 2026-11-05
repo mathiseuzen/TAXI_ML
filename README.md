@@ -75,6 +75,7 @@ TAXI_ML/
 │   ├── download_data.py
 │   └── plot_zone_distribution.py
 ├── docs/
+│   ├── methodology/    # explanations of cleaning and feature choices (Markdown)
 │   └── reference/      # TLC user guide and data dictionaries (PDF)
 ├── reports/
 │   └── figures/        # generated charts (PNG)
