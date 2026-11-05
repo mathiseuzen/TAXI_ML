@@ -1,0 +1,70 @@
+# 03 — Aggregation
+
+This step turns the cleaned trips into a demand table: one row per pickup date, hour, weekday and pickup zone, with the number of trips and the sums needed to compute averages. It is built by `scripts/build_aggregates.py` and written to `data/processed/yellow_demand_hourly.parquet` (not versioned). The cleaning rules applied first are in [01-data-cleaning](01-data-cleaning.md); the columns kept are in [02-features](02-features.md).
+
+## Why this granularity
+
+The policy decides where a taxi should go, given the time and the demand in each zone. It does not need single trips: it needs to know how many pickups a zone gets in a given hour. One row per trip would hold 199 million rows of which the model uses only the counts. One row per date × hour × zone keeps all the information the model needs, in about 5 million rows.
+
+## What one row means
+
+| Column | Meaning |
+|---|---|
+| `pickup_date` | Calendar date of the pickup, taken from `tpep_pickup_datetime` as stored in the TLC file. |
+| `hour` | Hour of the pickup, 0 to 23. |
+| `weekday` | Day of the week, 0 = Monday to 6 = Sunday. |
+| `pu_zone` | TLC zone ID of the pickup, from `taxi_zone_lookup.csv`. |
+| `trips` | Number of trips picked up in this slot and zone. |
+| `fare_sum` | Sum of `fare_amount` over the trips in the slot, ignoring empty fares. |
+| `fare_n` | Number of trips that have a fare. `fare_sum / fare_n` is the average fare. |
+| `distance_sum` | Sum of `trip_distance` over the trips, ignoring empty distances. |
+| `distance_n` | Number of trips that have a distance. `distance_sum / distance_n` is the average distance. |
+| `year` | Year of `pickup_date`. |
+| `split` | `train` for 2022 to 2024, `test` for 2025 and 2026. |
+
+Keeping the counts `fare_n` and `distance_n` next to the sums matters: a slot where some trips have no fare must not be averaged as if every trip had one.
+
+## Rules
+
+| Rule | Decision | Why |
+|---|---|---|
+| Group by date, hour, weekday and pickup zone | **Apply** | This is the granularity chosen above. |
+| Sum `trips` as a count of rows | **Apply** | Demand is the number of pickups. |
+| Empty distance and fare are excluded from their sums and counts | **Apply** | Zero or negative values were blanked in the cleaning step; see [01-data-cleaning](01-data-cleaning.md). |
+| Train/test split by year: 2022 to 2024 train, 2025 and 2026 test | **Apply** | The test period is later than the training period, so the model is never evaluated on data it has seen. This is the split the work plan asks for. |
+| Dropoff zone in the table | **Not yet** | The current table only has pickup zones. See the open point below. |
+
+## Verified figures
+
+These come from the processed file, checked with a read-only query.
+
+| Check | Value |
+|---|---|
+| Rows in the table | 5,151,644 |
+| Sum of `trips` | 199,143,476 (equal to the trips kept by the cleaning step) |
+| Duplicate keys (date, hour, weekday, zone) | 0 |
+| Distinct dates | 1,734, from 2022-01-01 to 2026-09-30, with no gap |
+| Hours | 0 to 23 |
+| Weekdays | 0 to 6 |
+| Distinct pickup zones | 260 |
+| Slots with no fare at all (`fare_n` = 0) | 33,859 |
+
+Trips per split:
+
+| Year | Split | Rows | Trips |
+|---|---|---|---|
+| 2022 | train | 849,861 | 39,063,735 |
+| 2023 | train | 866,501 | 37,904,468 |
+| 2024 | train | 1,042,512 | 41,004,788 |
+| 2025 | test | 1,411,252 | 48,067,726 |
+| 2026 | test | 981,518 | 33,102,759 |
+
+2026 covers January to September only, so its totals are lower than the full years. Compare averages per day, not totals, when looking at it.
+
+## Sanity check
+
+The script asserts that the sum of `trips` equals the rows read, minus those removed by the first three rules. If the assertion fails, the script stops and writes nothing. This catches a row that is counted twice, or lost in a join or a filter.
+
+## Open point: the dropoff zone
+
+[02-features](02-features.md) lists `DOLocationID` as kept, because the simulator needs to know where a taxi ends up. The current aggregation does not store it: the table is grouped by pickup zone only. Adding it means a second table of flows (pickup zone → dropoff zone, per hour), which is larger. This must be decided before the simulator is written.

@@ -18,14 +18,17 @@ The remaining 262 zones are kept. Together the three removed zones are about 0.6
 
 ## Rows removed by trip-level rules
 
-These rules work on individual trips. Each one is applied independently, so a row can fail more than one, and the counts overlap.
+These rules work on individual trips. They are applied in the order shown, and each count excludes the rows removed by the rules above it. Shares are relative to the 201,438,045 raw rows. The counts are the ones printed by `scripts/build_aggregates.py`.
 
 | Rule | Rows affected | Share | Decision | Why |
 |---|---|---|---|---|
 | Pickup timestamp outside the file's month | 2,996 | 0.001 % | **Remove** | The file is supposed to contain one month. A pickup outside that month is a bad timestamp, and it would put the trip in the wrong time slot. |
-| Dropoff time ≤ pickup time (duration ≤ 0) | 1,027,303 | 0.51 % | **Remove** | A trip cannot end before it starts. Typically a meter error. |
-| Trip distance ≤ 0 | 4,626,168 | 2.30 % | **Keep the row; set distance to empty** | The pickup and dropoff zones are still evidence of demand. Only the distance is unreliable. |
-| Fare amount < 0 | 4,385,748 | 2.18 % | **Keep the row; set fare to empty** | Negative fares are usually refunds, voided or disputed trips. They are not income, but the pickup still shows demand. |
+| Pickup zone 1, 264 or 265 | 1,287,274 | 0.64 % | **Remove** | See the zone table above. |
+| Dropoff time ≤ pickup time (duration ≤ 0) | 1,004,299 | 0.50 % | **Remove** | A trip cannot end before it starts. Typically a meter error. |
+| Trip distance ≤ 0 | 4,395,689 | 2.18 % | **Keep the row; set distance to empty** | The pickup and dropoff zones are still evidence of demand. Only the distance is unreliable. |
+| Fare amount ≤ 0 | 4,451,587 | 2.21 % | **Keep the row; set fare to empty** | Negative or zero fares are usually refunds, voided or disputed trips. They are not income, but the pickup still shows demand. |
+
+The first three rows, which are the removals, total 2,294,569 rows. That leaves **199,143,476 trips** (201,438,045 − 2,294,569) in the aggregated table.
 
 ### Decision: zero or negative distance and fare
 
