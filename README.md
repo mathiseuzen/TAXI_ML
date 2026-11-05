@@ -16,7 +16,14 @@ Les données ne sont pas versionnées sur GitHub (voir `.gitignore`). Pour les t
 python scripts/download_data.py
 ```
 
-Les fichiers déjà téléchargés sont ignorés. Les documents de référence (dictionnaires de données) sont dans `docs/reference/`.
+Les fichiers déjà téléchargés sont ignorés.
+
+**Taxis jaunes et verts :** les jaunes (licence « medallion ») peuvent prendre des passagers partout dans la ville. Les verts, apparus en 2013, ne peuvent prendre des passagers en maraude que dans les arrondissements hors Manhattan et au nord de Manhattan (au-dessus de W 110 St / E 96 St). Leurs fichiers ont un champ `trip_type` en plus.
+
+**Documents de référence** (dans `docs/reference/`) :
+- `trip_record_user_guide.pdf` : présentation du TLC, historique et méthode de téléchargement des données.
+- `data_dictionary_trip_records_yellow.pdf` : description des colonnes des fichiers jaunes.
+- `data_dictionary_trip_records_green.pdf` : description des colonnes des fichiers verts.
 
 ## Formulation
 
@@ -53,7 +60,7 @@ TAXI_ML/
 ├── scripts/
 │   └── download_data.py
 ├── docs/
-│   └── reference/      # dictionnaires de données (PDF)
+│   └── reference/      # guide utilisateur et dictionnaires de données (PDF)
 └── data/               # non versionné
     └── raw/
 ```
