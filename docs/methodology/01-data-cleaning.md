@@ -24,17 +24,14 @@ These rules work on individual trips. Each one is applied independently, so a ro
 |---|---|---|---|---|
 | Pickup timestamp outside the file's month | 2,996 | 0.001 % | **Remove** | The file is supposed to contain one month. A pickup outside that month is a bad timestamp, and it would put the trip in the wrong time slot. |
 | Dropoff time ≤ pickup time (duration ≤ 0) | 1,027,303 | 0.51 % | **Remove** | A trip cannot end before it starts. Typically a meter error. |
-| Trip distance ≤ 0 | 4,626,168 | 2.30 % | **Remove for the trip-level dataset** | A zero-distance trip is not a real ride. These rows are also large in number, so the decision needs a check (see below). |
-| Fare amount < 0 | 4,385,748 | 2.18 % | **Remove from the reward, keep for demand?** | Negative fares are usually refunds, voided or disputed trips, not rides. See the open question below. |
+| Trip distance ≤ 0 | 4,626,168 | 2.30 % | **Keep the row; set distance to empty** | The pickup and dropoff zones are still evidence of demand. Only the distance is unreliable. |
+| Fare amount < 0 | 4,385,748 | 2.18 % | **Keep the row; set fare to empty** | Negative fares are usually refunds, voided or disputed trips. They are not income, but the pickup still shows demand. |
 
-### Open question: zero distance and negative fares
+### Decision: zero or negative distance and fare
 
-About 2 % of rows have a zero or negative distance or fare. That is too large to ignore, and too large to remove without thinking.
+Rows with a zero or negative distance or fare are **kept for demand**, because a registered pickup at a zone is still evidence that a taxi was requested there. Removing them would under-count demand, and they are about 2 % of rows.
 
-- For **demand** (the count of pickups per zone and hour), a trip that was registered at a zone is still evidence that a taxi was requested there. Removing it would under-count demand.
-- For the **reward** (income), a negative fare is not income. It must not be counted.
-
-Proposed decision: keep these rows in the demand counts, but exclude them from any income calculation. This will be verified on a sample before it is applied to all files.
+Their distance and fare are **set to empty** (missing), not to zero, so that they cannot be counted as income or as a zero-cost trip by mistake. Pickup and dropoff zones and times are kept.
 
 ## What is not removed
 
