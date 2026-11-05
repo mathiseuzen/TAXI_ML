@@ -22,7 +22,7 @@ A taxi is idle in zone `z`, at a weekday and an hour.
 
 1. **Decision.** The policy picks a target zone `x`. If `x = z`, the taxi stays.
 2. **Empty drive.** If `x ≠ z`, the taxi drives for the average duration of trips from `z` to `x` at that hour, and pays `distance(z, x) × 0.08 USD/km`. Distance in km is the TLC distance in miles × 1.609344.
-3. **Wait.** In `x`, the wait for a client is exponential with rate `α × R`, where `R` is the number of pickups per hour of zone `x` at that weekday and hour. The rate is constant inside the hour. If no client comes before the end of the hour, the taxi stays idle until the next hour and the policy decides again.
+3. **Wait.** In `x`, the wait for a client is exponential with rate `α × R`, where `R` is the number of pickups per hour of zone `x` at that weekday and hour. The rate is constant inside the hour. If no client comes before the end of the hour, the taxi stays idle until the next hour and the policy decides again. The rate can optionally be capped (`lambda_cap`, none by default); see [06-policy](06-policy.md).
 4. **Trip.** The dropoff zone is drawn from the observed flows of `x` at that slot. The trip lasts the average duration of that pair at that hour. The taxi earns the average fare of zone `x` at that slot.
 5. The taxi is now idle in the dropoff zone, and the loop restarts.
 
@@ -44,7 +44,7 @@ An episode lasts 24 hours from a random weekday, hour and starting zone. The sta
 
 The demand table counts the pickups of all taxis. `α` turns that into the rate at which one taxi gets clients. It is calibrated once, on the train parameters, so that a taxi that never repositions makes 2 trips per hour averaged over the day. The test run reuses the same `α`.
 
-**Result: `α = 1.2375`.** This is above 1, so `α` cannot be read as the share of a zone's pickups that one taxi captures: a taxi would get more than all the recorded pickups. The reason is that a taxi that stays put ends up in the zone where its last passenger got out, and 173 of the 260 zones have, on average, fewer than one pickup per hour. With `α = 1` a stay-put taxi makes 1.89 trips per hour, so 2 trips per hour cannot be reached below 1. Read `α` as a calibration coefficient that makes the baseline match the 2 trips per hour target, not as a physical share.
+**Result: `α = 1.218`.** (The bisection itself is noisy: another run of the same calibration gave 1.24.) This is above 1, so `α` cannot be read as the share of a zone's pickups that one taxi captures: a taxi would get more than all the recorded pickups. The reason is that a taxi that stays put ends up in the zone where its last passenger got out, and 173 of the 260 zones have, on average, fewer than one pickup per hour. With `α = 1` a stay-put taxi makes 1.89 trips per hour, so 2 trips per hour cannot be reached below 1. Read `α` as a calibration coefficient that makes the baseline match the 2 trips per hour target, not as a physical share.
 
 ## Results
 
@@ -52,17 +52,17 @@ Net USD per taxi-hour, 3,000 taxis, 24 hours, mean over the day. Seed 0.
 
 | Parameters | Policy | Net USD per hour | Trips per hour | Empty cost per hour |
 |---|---|---|---|---|
-| train (2022-2024) | B1 highest-demand zone | 36.62 | 1.71 | 2.37 |
-| train (2022-2024) | B2 stay put | 36.13 | 2.00 | 0.00 |
-| test (2025-2026) | B1 highest-demand zone | 39.89 | 1.66 | 2.19 |
-| test (2025-2026) | B2 stay put | 51.26 | 2.46 | 0.00 |
+| train (2022-2024) | B1 highest-demand zone | 36.78 | 1.72 | 2.29 |
+| train (2022-2024) | B2 stay put | 35.97 | 2.00 | 0.00 |
+| test (2025-2026) | B1 highest-demand zone | 39.71 | 1.65 | 2.21 |
+| test (2025-2026) | B2 stay put | 50.80 | 2.45 | 0.00 |
 
 Noise: over five other seeds (1 to 5), the net income varies by about ±0.4 USD per hour. So the differences below are not noise.
 
 **Reading.**
 
-- **Train:** B1 and B2 are almost equal (+0.5 to +0.8 USD per hour for B1). B1 earns more per trip but makes fewer trips per hour, because it spends time driving to the best zone.
-- **Test:** B2 is clearly ahead, by about 11.4 USD per hour. Its income rises by 42 % between train and test, while B1's rises by 9 %.
+- **Train:** B1 and B2 are almost equal (about +0.8 USD per hour for B1). B1 earns more per trip but makes fewer trips per hour, because it spends time driving to the best zone.
+- **Test:** B2 is clearly ahead, by about 11.1 USD per hour. Its income rises by 41 % between train and test, while B1's rises by 8 %.
 - **This differs from the per-trip comparison in 04**, where B1 was ahead by about 8 USD per trip. The reason is time: 04 compares fares per trip, and the simulator compares income per hour. The empty drive costs both money and time.
 
 **By hour of day** (`reports/figures/simulator_baselines_by_hour.png`, made by `scripts/plot_simulator.py`). B1 is ahead at night, roughly from 0 h to 5 h, where a stay-put taxi starves in a low-demand zone (0.7 to 1.6 trips per hour on train). From about 6 h to 23 h, B2 is ahead or equal, because the empty drive costs more time than the better zone brings. The shape is the same on train and test; on test, B2 is ahead of B1 for almost the whole day. The hourly curves are noisier than the daily means (3,000 taxis spread over 24 hours), and the dips of B1 follow the hours where its target zone changes, so small bumps should not be over-read.

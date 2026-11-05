@@ -5,6 +5,7 @@ A taxi is idle in a zone. A policy picks a target zone (the same zone means stay
 zone), drives the trip (destination drawn from the observed flows, mean duration of the pair) and earns the average
 fare of the zone. Everything is vectorised over many taxis.
 """
+import copy
 from pathlib import Path
 
 import numpy as np
@@ -92,9 +93,26 @@ class Env:
         dur = np.where(np.isnan(dur), (self.DIST / self.speed_kmh)[None], dur)
         self.DUR = dur
 
-        # The 8 nearest zones of each zone (candidate targets for a learned policy).
-        d_self = self.DIST + np.diag(np.full(nz, np.inf))
-        self.NEIGH = np.argsort(d_self, axis=1)[:, :N_NEIGHBORS]
+        self.cost_per_km = COST_PER_KM
+        self.lambda_cap = np.inf  # max pickups per hour one taxi can get in a zone (inf = no cap)
+        self.set_neighbors(N_NEIGHBORS)
+
+    def set_neighbors(self, k):
+        """The k nearest zones of each zone: the candidate targets of a learned policy."""
+        self.k = k
+        d_self = self.DIST + np.diag(np.full(self.nz, np.inf))
+        self.NEIGH = np.argsort(d_self, axis=1)[:, :k]
+
+    def variant(self, cost_per_km=None, k=None, lambda_cap=None):
+        """A copy that shares the big arrays but has another empty-travel cost, neighbour count and/or rate cap."""
+        e = copy.copy(self)
+        if lambda_cap is not None:
+            e.lambda_cap = lambda_cap
+        if cost_per_km is not None:
+            e.cost_per_km = cost_per_km
+        if k is not None:
+            e.set_neighbors(k)
+        return e
 
 
 def stay(env, z, w, h):
@@ -110,6 +128,34 @@ def best_zones(env_train):
     return env_train.R.argmax(axis=2)
 
 
+def step_epoch(env, alpha, rng, tau, z, x, tau_end=np.inf):
+    """One decision epoch for taxis idle in zone z at absolute time tau (hours since Monday 00:00), sent to zone x.
+
+    Returns the next zone and time, the empty-travel cost, the fare earned, whether a trip started, and the hours
+    (of day) of departure and of the trip. A trip only starts if it starts before tau_end.
+    """
+    h = (tau % 24).astype(int)
+    move = x != z
+    cost = np.where(move, env.DIST[z, x] * env.cost_per_km, 0.0)
+    tau1 = tau + np.where(move, env.DUR[h, z, x], 0.0)
+
+    w1, h1 = (tau1 // 24).astype(int) % 7, (tau1 % 24).astype(int)
+    rem = np.floor(tau1) + 1 - tau1  # time left in the current hour; the rate is constant inside it
+    lam = np.minimum(alpha * env.R[w1, h1, x], env.lambda_cap)
+    wait = rng.exponential(1.0, tau.size) / np.maximum(lam, 1e-12)
+    got = (wait < rem) & (tau1 + wait < tau_end)
+
+    z_new, tau_new, revenue = x.copy(), tau1 + rem, np.zeros(tau.size)  # no client this hour: idle until the next
+    g = np.flatnonzero(got)
+    if g.size:
+        xg, wg, hg = x[g], w1[g], h1[g]
+        revenue[g] = env.F[wg, hg, xg]
+        k = np.minimum((env.P_cdf[wg, hg, xg] < rng.random(g.size)[:, None]).sum(axis=1), env.nz - 1)
+        z_new[g] = k
+        tau_new[g] = tau1[g] + wait[g] + env.DUR[hg, xg, k]
+    return {"z": z_new, "tau": tau_new, "cost": cost, "revenue": revenue, "got": got, "h_dep": h, "h_trip": h1}
+
+
 def simulate(env, policy, alpha, n_taxis=3000, horizon_h=24, seed=0):
     """Run n_taxis taxis for horizon_h hours, from a random weekday, hour and zone. Returns totals and per-hour rates."""
     rng = np.random.default_rng(seed)
@@ -119,36 +165,19 @@ def simulate(env, policy, alpha, n_taxis=3000, horizon_h=24, seed=0):
     share = env.R[w0, h0].cumsum(axis=1)
     z = np.minimum((share < (rng.random(n) * share[:, -1])[:, None]).sum(axis=1), env.nz - 1)
 
-    t = np.zeros(n)
+    tau, tau_end = start.copy(), start + horizon_h
     revenue, cost, trips = np.zeros(24), np.zeros(24), np.zeros(24)
     while True:
-        i = np.flatnonzero(t < horizon_h)
+        i = np.flatnonzero(tau < tau_end)
         if i.size == 0:
             break
-        tau = start[i] + t[i]
-        w, h = (tau // 24).astype(int) % 7, (tau % 24).astype(int)
+        w, h = (tau[i] // 24).astype(int) % 7, (tau[i] % 24).astype(int)
         x = policy(env, z[i], w, h)
-        move = x != z[i]
-        np.add.at(cost, h, np.where(move, env.DIST[z[i], x] * COST_PER_KM, 0.0))
-        t1 = t[i] + np.where(move, env.DUR[h, z[i], x], 0.0)
-
-        tau1 = start[i] + t1
-        w1, h1 = (tau1 // 24).astype(int) % 7, (tau1 % 24).astype(int)
-        rem = np.floor(tau1) + 1 - tau1  # time left in the current hour; the rate is constant inside it
-        lam = alpha * env.R[w1, h1, x]
-        wait = rng.exponential(1.0, i.size) / np.maximum(lam, 1e-12)
-        got = (wait < rem) & (t1 + wait < horizon_h)
-
-        z_new, t_new = x.copy(), t1 + rem  # no client this hour: idle until the next hour
-        g = np.flatnonzero(got)
-        if g.size:
-            xg, wg, hg = x[g], w1[g], h1[g]
-            np.add.at(revenue, hg, env.F[wg, hg, xg])
-            np.add.at(trips, hg, 1.0)
-            k = np.minimum((env.P_cdf[wg, hg, xg] < rng.random(g.size)[:, None]).sum(axis=1), env.nz - 1)
-            z_new[g] = k
-            t_new[g] = t1[g] + wait[g] + env.DUR[hg, xg, k]
-        z[i], t[i] = z_new, t_new
+        r = step_epoch(env, alpha, rng, tau[i], z[i], x, tau_end[i])
+        np.add.at(cost, r["h_dep"], r["cost"])
+        np.add.at(revenue, r["h_trip"], r["revenue"])
+        np.add.at(trips, r["h_trip"], r["got"].astype(float))
+        z[i], tau[i] = r["z"], r["tau"]
 
     taxi_hours_per_hour = n * horizon_h / 24
     return {
