@@ -6,6 +6,14 @@ Projet de Machine Learning qui vise à prédire **où un taxi libre doit se rend
 
 Repositionner un taxi inoccupé entre les zones de la ville pour augmenter le nombre de prises en charge attendues, en limitant les trajets à vide.
 
+## Installation
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate        # Windows (Linux/macOS : source .venv/bin/activate)
+pip install -r requirements.txt
+```
+
 ## Données
 
 Jeu de données ouvert : **NYC Taxi Trip Records**, courses des taxis jaunes et verts, fichiers mensuels au format PARQUET, de janvier 2022 à septembre 2026.
@@ -57,6 +65,7 @@ Les fichiers déjà téléchargés sont ignorés.
 TAXI_ML/
 ├── README.md
 ├── .gitignore
+├── requirements.txt
 ├── scripts/
 │   └── download_data.py
 ├── docs/
