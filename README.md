@@ -1,50 +1,50 @@
-# TAXI_ML — Smart Taxi Dispatch and Repositioning
+# TAXI_ML — Répartition intelligente des taxis
 
-A Machine Learning project that aims to predict **where an idle taxi should go** to maximize passenger pickups while limiting empty travel and waiting time.
+Projet de Machine Learning qui vise à prédire **où un taxi libre doit se rendre** pour maximiser les prises en charge tout en limitant les trajets à vide et les temps d'attente.
 
-## Problem
+## Problème
 
-Reposition an idle taxi between city zones to increase expected passenger pickups, while limiting empty travel.
+Repositionner un taxi inoccupé entre les zones de la ville pour augmenter le nombre de prises en charge attendues, en limitant les trajets à vide.
 
-## Data
+## Données
 
-Open dataset: **NYC Taxi Trip Records**, yellow and green taxis, monthly files in PARQUET format, January 2022 to September 2026.
+Jeu de données ouvert : **NYC Taxi Trip Records**, courses des taxis jaunes et verts, fichiers mensuels au format PARQUET, de janvier 2022 à septembre 2026.
 
-Data is not versioned on GitHub (see `.gitignore`). To download it into `data/raw/`:
+Les données ne sont pas versionnées sur GitHub (voir `.gitignore`). Pour les télécharger dans `data/raw/` :
 
 ```bash
 python scripts/download_data.py
 ```
 
-Files already downloaded are skipped. Reference documents (data dictionaries) are in `docs/reference/`.
+Les fichiers déjà téléchargés sont ignorés. Les documents de référence (dictionnaires de données) sont dans `docs/reference/`.
 
 ## Formulation
 
-| Element | Description |
+| Élément | Description |
 |---|---|
-| **State** | Current zone, time of day, historical zone demand, estimated idle time |
-| **Actions** | Stay in place, or move to a feasible neighboring zone |
-| **Reward** | Simulated fare income − repositioning cost − waiting cost − operating cost |
+| **État** | Zone actuelle, heure de la journée, demande historique par zone, temps d'attente estimé |
+| **Actions** | Rester sur place ou se déplacer vers une zone voisine accessible |
+| **Récompense** | Revenu simulé des courses − coût de repositionnement − coût d'attente − coût d'exploitation |
 
-## Work Plan
+## Plan de travail
 
-1. **Aggregation**: group trips by time slot and zone.
-2. **Simulator**: build a zone-based simulator with explicit pickup and travel assumptions.
-3. **Policy**: train a repositioning policy (reinforcement learning or an equivalent method).
-4. **Evaluation**: test on dates later than the training period, to avoid temporal leakage.
+1. **Agrégation** : regrouper les courses par créneau horaire et par zone.
+2. **Simulateur** : construire un simulateur par zones, avec des hypothèses explicites sur les prises en charge et les temps de trajet.
+3. **Politique** : entraîner une politique de repositionnement (apprentissage par renforcement ou méthode équivalente).
+4. **Évaluation** : tester sur des dates postérieures à la période d'entraînement, pour éviter toute fuite temporelle.
 
 ## Baselines
 
-- **Stay-put**: the taxi never moves.
-- **Highest-demand zone**: the taxi moves toward the zone with the most historical demand.
+- **Rester sur place** : le taxi ne bouge jamais.
+- **Zone la plus demandée** : le taxi se dirige vers la zone ayant la plus forte demande historique.
 
-## Analysis Questions
+## Questions d'analyse
 
-- How does the policy change during rush hour?
-- How sensitive are the results to travel costs?
-- Which aspects of demand cannot be observed from completed trips (unmet demand, riders who give up, etc.)?
+- Comment la politique change-t-elle pendant les heures de pointe ?
+- Quelle est la sensibilité des résultats aux coûts de déplacement ?
+- Quels aspects de la demande ne peuvent pas être observés à partir des courses terminées (demande non servie, clients qui renoncent, etc.) ?
 
-## Repository Structure
+## Structure du projet
 
 ```
 TAXI_ML/
@@ -53,7 +53,7 @@ TAXI_ML/
 ├── scripts/
 │   └── download_data.py
 ├── docs/
-│   └── reference/      # data dictionaries (PDF)
-└── data/               # not versioned
+│   └── reference/      # dictionnaires de données (PDF)
+└── data/               # non versionné
     └── raw/
 ```
