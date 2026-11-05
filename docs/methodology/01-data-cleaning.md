@@ -27,16 +27,20 @@ These rules work on individual trips. They are applied in the order shown, and e
 | Dropoff time ≤ pickup time (duration ≤ 0) | 1,004,299 | 0.50 % | **Remove** | A trip cannot end before it starts. Typically a meter error. |
 | Trip distance ≤ 0 | 4,395,689 | 2.18 % | **Keep the row; set distance to empty** | The pickup and dropoff zones are still evidence of demand. Only the distance is unreliable. |
 | Fare amount ≤ 0 | 4,451,587 | 2.21 % | **Keep the row; set fare to empty** | Negative or zero fares are usually refunds, voided or disputed trips. They are not income, but the pickup still shows demand. |
+| Duration above 3 hours | 137,630 | 0.07 % | **Keep the row; set duration to empty** | A trip over 3 hours in a city taxi is almost always a meter left running. The pickup still shows demand; only the duration is unreliable. Without the cap, a few multi-day trips would distort the average duration of a slot. |
 
 The first three rows, which are the removals, total 2,294,569 rows. That leaves **199,143,476 trips** (201,438,045 − 2,294,569) in the aggregated table.
 
-### Decision: zero or negative distance and fare
+### Decision: zero or negative distance and fare, and durations above 3 hours
 
 Rows with a zero or negative distance or fare are **kept for demand**, because a registered pickup at a zone is still evidence that a taxi was requested there. Removing them would under-count demand, and they are about 2 % of rows.
 
 Their distance and fare are **set to empty** (missing), not to zero, so that they cannot be counted as income or as a zero-cost trip by mistake. Pickup and dropoff zones and times are kept.
 
+The same applies to a duration above 3 hours (10,800 seconds): the trip stays in the demand count and its duration is set to empty. The threshold is a choice, not a TLC rule. On a sample of three months (June 2022, June 2024, March 2026), the median duration is about 13 minutes, 99 % of trips last under about 75 minutes, and between 0.03 % and 0.14 % last over 3 hours.
+
 ## What is not removed
 
 - **Rows with a missing pickup zone or timestamp:** there are none in the yellow files (checked).
+- **Very short trips:** in the same three-month sample, about 1 % of trips last under 30 seconds. They are kept: the pickup is real demand, and the effect on the average duration is small.
 - **Outliers in fare or distance** (very high values): not removed yet. They will be checked once the aggregated table exists, because a high value can be real (airport trips).

@@ -9,7 +9,7 @@ The raw yellow files have 19 to 21 columns depending on the month (see [the clea
 | `tpep_pickup_datetime` | Time slot (date, hour, weekday) | Demand changes with time of day and day of week. This is the main time variable. |
 | `PULocationID` | Pickup zone | Where demand appears. The core of the model. |
 | `DOLocationID` | Dropoff zone | Where the taxi ends up. Needed to model the effect of a move, and to know where the next trip starts from. |
-| `tpep_dropoff_datetime` | Trip duration (cleaning only) | Used to remove impossible trips (duration ≤ 0). Not a feature. |
+| `tpep_dropoff_datetime` | Trip duration | Used to remove impossible trips (duration ≤ 0), and to compute the trip duration in seconds. The duration is summed per slot and per pickup–dropoff pair in the aggregation, so the simulator can estimate travel times. Set to empty when above 3 hours (see [01-data-cleaning](01-data-cleaning.md)). |
 | `trip_distance` | Travel cost later | The basis for a travel-cost assumption in the simulator. Set to empty when zero or negative (see [01-data-cleaning](01-data-cleaning.md)). |
 | `fare_amount` | Reward (income) | The metered fare. Used as the income of a trip. Preferred to `total_amount` because `total_amount` includes tips and surcharges, which the simulator does not model. Set to empty when zero or negative. |
 

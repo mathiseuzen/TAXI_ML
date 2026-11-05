@@ -5,7 +5,7 @@ A baseline is a simple rule that the later policy must beat. This note covers th
 - **B1, highest-demand zone**: go where the most trips start, net of the cost of getting there.
 - **B2, stay-put**: never move.
 
-Both are measured on the same test period (2025-2026), in the same unit: **expected net USD per trip**.
+Both are measured with the same data and in the same unit, **expected net USD per trip**, separately for each year from 2022 to 2026. The zone choice and the fares come from 2022-2024 only, so 2022-2024 are in-sample and 2025-2026 are the test period.
 
 The inputs are the demand table ([03-aggregation](03-aggregation.md)) and the zone-pair distances built by `scripts/zone_pair_distance.py`, described below.
 
@@ -16,7 +16,7 @@ The inputs are the demand table ([03-aggregation](03-aggregation.md)) and the zo
 | Slot | One weekday (0 = Monday) and one hour of pickup. 168 slots. |
 | Demand | Trips per day that start in a zone at a slot, averaged over the days of the period. |
 | Fare | Average fare of trips starting in a zone at a slot, `fare_sum / fare_n`, over 2022-2024. Slots with no fare use the overall training average. |
-| Origin | Where the taxi is before the decision. Not observed, so it is drawn from the test-period pickup share of the slot. |
+| Origin | Where the taxi is before the decision. Not observed, so it is drawn from the pickup share of the slot in the year being evaluated. |
 | Empty-travel cost | 8 USD per 100 km, a team assumption. Written as `COST_PER_KM = 8 / 100` in the script. |
 
 ## Distances between zones
@@ -36,7 +36,7 @@ Empty trips are not observed in the TLC data, so the distance between two zones 
 
 **Choice.** For each slot, the zone with the most trips per day in 2022-2024. The choice uses training data only. It does **not** include the travel cost: this is the rule as the README defines it, and the cost is applied at evaluation.
 
-**Value on test.**
+**Value.**
 
 - Income: fare of the chosen zone at that slot.
 - Cost: the expected cost of travelling from the origin to the chosen zone, averaged over the origin distribution. Zero if the origin is the chosen zone.
@@ -44,27 +44,32 @@ Empty trips are not observed in the TLC data, so the distance between two zones 
 
 ## B2: stay-put
 
-**Value on test.** The taxi stays in its origin zone, so there is no travel cost. Its expected income is the origin-weighted average of the fares.
+**Value.** The taxi stays in its origin zone, so there is no travel cost. Its expected income is the origin-weighted average of the fares.
 
-- `net_b2 = Σ_i p_i × fare_i`, where `p_i` is the test pickup share of zone `i` at the slot.
+- `net_b2 = Σ_i p_i × fare_i`, where `p_i` is the pickup share of zone `i` at the slot, in the year evaluated.
 
 ## Output
 
-- `reports/baseline_comparison_by_slot.csv`: one row per slot, with the chosen zone, its fare, the travel cost, `net_b1`, `net_b2`, and the share of origin weight with unknown distance.
-- `reports/figures/baselines_comparison.png`: the two baselines averaged over weekdays, per hour.
+- `reports/baseline_comparison_by_slot.csv`: one row per year and slot, with the chosen zone, its fare, the travel cost, `net_b1`, `net_b2`, and the share of origin weight with unknown distance.
+- `reports/figures/baselines_comparison_by_year.png`: one panel per year (2022 to 2026), the two baselines averaged over weekdays, per hour. 2022-2024 are marked in-sample, 2025-2026 test.
 
-## Results (test period 2025-2026)
+## Results by year
 
-| Measure | Value |
-|---|---|
-| Mean net B1 | 27.97 USD per trip |
-| Mean net B2 | 19.50 USD per trip |
-| Mean difference B1 − B2 | 8.48 USD (standard deviation over slots 18.52) |
-| Slots where B1 > B2 | 38.1 % |
+Mean over the 168 slots, in USD per trip.
 
-**Reading.** The mean difference hides a split across the day:
+| Year | Period | Mean net B1 | Mean net B2 | B1 − B2 | Slots where B1 > B2 |
+|---|---|---|---|---|---|
+| 2022 | in-sample | 28.25 | 18.84 | 9.41 | 38.1 % |
+| 2023 | in-sample | 28.28 | 19.29 | 8.99 | 38.1 % |
+| 2024 | in-sample | 28.20 | 19.30 | 8.90 | 38.1 % |
+| 2025 | test | 27.99 | 19.63 | 8.36 | 38.1 % |
+| 2026 | test | 27.96 | 19.32 | 8.64 | 38.1 % |
 
-- **Night and late afternoon (0 to 8 h, 15 to 23 h)**: B1 is ahead. The chosen zone is often an airport (zone 132 near midnight, probably JFK; to check in `taxi_zone_lookup.csv`), where fares are high.
+The two baselines are far apart in every year, and the picture is the same from one year to the next. The share of slots where B1 wins is the same every year because the chosen zone and the fares are fixed from 2022-2024: only the origin shares change between years, and they do not move enough to flip any slot.
+
+**Reading.** The mean difference hides a split across the day, visible in every year:
+
+- **Night and late afternoon (0 to 8 h, 15 to 23 h)**: B1 is ahead. The chosen zone is often an airport (zone 132, JFK Airport, near midnight), where fares are high.
 - **Mid-morning and early afternoon (9 to 14 h)**: B2 is ahead. B1 pays the travel cost to reach a zone with lower fares.
 
 The B1 advantage comes mainly from **fare level**, not from more pickups. A taxi that goes to an airport gets a long, expensive trip, but it also competes with many taxis there.
@@ -82,7 +87,7 @@ The B1 advantage comes mainly from **fare level**, not from more pickups. A taxi
 |---|---|---|
 | Choose the zone on 2022-2024 only | **Apply** | No test data in the choice, to avoid leakage. |
 | Use fares of 2022-2024 for the value | **Apply** | Same reason. |
-| Origin drawn from the test pickup share | **Apply** | The only observable proxy for where taxis are. |
+| Origin drawn from the pickup share of the year evaluated | **Apply** | The only observable proxy for where taxis are. |
 | Convert TLC miles to km | **Apply** | `trip_distance` is in miles, the cost is per km. |
 | Distance from loaded trips between zones | **Apply, as a proxy** | Empty trips are not observed. See limit above. |
 | Cost 8 USD per 100 km | **Apply** | Team decision (price revised from 6 USD per 100 km). |
