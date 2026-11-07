@@ -93,8 +93,11 @@ def sensitivity() -> None:
               ("lambda_cap", "Cap on pickups per hour for one taxi")]
     base = BASE
     fig, axes = plt.subplots(1, 4, figsize=(19, 4.6), sharey=True)
+    base_key = repr(sorted(base.items()))  # the base case is stored once, under the first group
     for ax, (group, title) in zip(axes, groups):
         d = df[df["group"] == group]
+        if group != "trips_target":
+            d = pd.concat([d, df[df["setting"] == base_key].assign(group=group, value=base[group])])
         values = sorted(d["value"].unique())
         width = 0.26
         for j, (policy, (color, _)) in enumerate(STYLE.items()):
