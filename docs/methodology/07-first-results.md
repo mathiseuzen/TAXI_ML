@@ -61,4 +61,6 @@ The model is simplified. The main limits, in order of importance:
 
 ## Reading the result
 
+**Update:** note [09-fleet](09-fleet.md) tests the first limit above with 1,000 taxis that share the demand. The gain shrinks a lot and, with high demand per taxi, disappears on the 2025-2026 parameters. Read the conclusion below with that note.
+
 The first output shows that the approach works in the simulator: the policy learns to move taxis when it pays, and it beats the two simple rules across the assumptions tested. It does not yet show how much a real fleet would earn. Before that claim can be made, the next step is a model where several taxis share the same zones, and where the competition effect is estimated rather than assumed.
