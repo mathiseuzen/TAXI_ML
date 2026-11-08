@@ -141,7 +141,8 @@ def step_epoch(env, alpha, rng, tau, z, x, tau_end=np.inf):
 
     w1, h1 = (tau1 // 24).astype(int) % 7, (tau1 % 24).astype(int)
     rem = np.floor(tau1) + 1 - tau1  # time left in the current hour; the rate is constant inside it
-    lam = np.minimum(alpha * env.R[w1, h1, x], env.lambda_cap)
+    a = alpha[w1, h1, x] if np.ndim(alpha) else alpha  # alpha may be a field [weekday, hour, zone] (see fleet.py)
+    lam = np.minimum(a * env.R[w1, h1, x], env.lambda_cap)
     wait = rng.exponential(1.0, tau.size) / np.maximum(lam, 1e-12)
     got = (wait < rem) & (tau1 + wait < tau_end)
 

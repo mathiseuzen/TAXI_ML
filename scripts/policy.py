@@ -29,12 +29,16 @@ def q_policy(Q):
     return policy
 
 
-def train_q(env, alpha, gamma_h=0.95, n_taxis=20000, steps=1500, eps=(0.3, 0.05), seed=1234):
-    """Learn Q on the simulator. eps goes linearly from eps[0] to eps[1] (share of random actions)."""
+def train_q(env, alpha, gamma_h=0.95, n_taxis=20000, steps=1500, eps=(0.3, 0.05), seed=1234, Q0=None, visits0=0):
+    """Learn Q on the simulator. eps goes linearly from eps[0] to eps[1] (share of random actions).
+
+    Q0 starts from an earlier table (warm start), and visits0 is the visit count it is given, which sets how fast the
+    learning rate falls (a higher count means smaller first updates).
+    """
     rng = np.random.default_rng(seed)
     nz, n_actions = env.nz, 1 + env.k
-    Q = np.zeros((7, 24, nz, n_actions), dtype=np.float32)
-    visits = np.zeros(Q.size, dtype=np.float32)
+    Q = np.zeros((7, 24, nz, n_actions), dtype=np.float32) if Q0 is None else Q0.copy()
+    visits = np.full(Q.size, visits0, dtype=np.float32)
     Qf = Q.reshape(-1)  # flat view: updates below write into Q
 
     tau = rng.integers(0, 7 * 24, n_taxis).astype(float)
