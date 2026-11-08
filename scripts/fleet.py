@@ -32,6 +32,7 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
     free_at = np.full(n, float(t0))  # time at which the taxi is idle again (after an empty drive or a trip)
     next_dec = np.full(n, float(t0))  # time of its next decision
     rev, cost, trips = np.zeros(24), np.zeros(24), np.zeros(24)
+    busy, edrive = np.zeros(24), np.zeros(24)  # hours carrying a client / driving empty to another zone
     occ, occ_steps = np.zeros((7, 24, nz)), np.zeros((7, 24))
     live_policy = getattr(policy, "live", False)  # a policy that sees the idle taxis around it (see Live)
     if live_policy:
@@ -54,6 +55,7 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
                 m, zm, xm = d[move], z[move], x[move]
                 if live:
                     cost[h] += (env.DIST[zm, xm] * env.cost_per_km).sum()
+                    edrive[h] += env.DUR[h, zm, xm].sum()
                 free_at[m] = t + env.DUR[h, zm, xm]
                 zone[m] = xm
             next_dec[d] = np.floor(np.maximum(free_at[d], t)) + 1  # the next hour
@@ -71,12 +73,13 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
             s = ii[rank < arrivals[zi]]  # the first `arrivals` taxis of each zone get a client
             if s.size:
                 zs = zone[s]
-                if live_policy:
-                    policy.credit(s, env.F[w, h, zs])
                 dest = np.minimum((env.P_cdf[w, h, zs] < rng.random(s.size)[:, None]).sum(axis=1), nz - 1)
+                if live_policy:
+                    policy.credit(s, env.F[w, h, zs], env.DUR[h, zs, dest])
                 if live:
                     rev[h] += env.F[w, h, zs].sum()
                     trips[h] += s.size
+                    busy[h] += env.DUR[h, zs, dest].sum()
                 zone[s] = dest
                 free_at[s] = t + env.DUR[h, zs, dest]
                 next_dec[s] = free_at[s]  # decide again when the trip ends
@@ -87,6 +90,8 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
         "trips_per_hour": trips / taxi_hours,
         "cost_per_hour": cost / taxi_hours,
         "revenue_per_hour": rev / taxi_hours,
+        "busy_share": busy / taxi_hours,  # share of the time with a client; 1 - busy_share is the empty time
+        "drive_share": edrive / taxi_hours,  # share of the time driving empty (the rest of the empty time is waiting)
         "occupancy": occ / np.maximum(occ_steps, 1)[..., None],
     }
 
@@ -129,17 +134,21 @@ class Live:
 
     live = True
 
-    def __init__(self, env, gamma_h, learn=True, eps=0.0, Q=None, seed=0):
+    def __init__(self, env, gamma_h, learn=True, eps=0.0, Q=None, seed=0, objective="income", record=False):
         shape = (7, 24, env.nz, len(CROWD_EDGES) + 1, 1 + env.k)
         self.Q = np.zeros(shape, dtype=np.float32) if Q is None else Q
         self.visits = np.zeros(self.Q.size, dtype=np.float32)
         self.gamma, self.learn, self.eps, self.rng = gamma_h, learn, eps, np.random.default_rng(seed)
+        self.busy_obj = objective == "busy_time"  # reward = hours with a client (empty time = the rest); else income
+        self.record = record  # count decisions by state (stay or move) and moves by (from, to) zone
+        self.stat = np.zeros(shape[:4] + (2,))
+        self.flows = np.zeros((env.nz, env.nz))
 
     def reset(self, n):
         self.prev, self.acc, self.t_prev = np.full(n, -1), np.zeros(n), np.zeros(n)
 
-    def credit(self, taxis, fares):
-        self.acc[taxis] += fares
+    def credit(self, taxis, fares, hours):
+        self.acc[taxis] += hours if self.busy_obj else fares
 
     def __call__(self, env, d, z, w, h, t, idle):
         nz, n_act = env.nz, self.Q.shape[-1]
@@ -157,9 +166,12 @@ class Live:
         a = q.argmax(axis=1)
         a = np.where(self.rng.random(d.size) < self.eps, self.rng.integers(0, n_act, d.size), a)
         x = pol.targets(env, z)[np.arange(d.size), a]
+        if self.record:
+            np.add.at(self.stat, (w, h, z, c, (a > 0).astype(int)), 1)
+            np.add.at(self.flows, (z, x), 1)
         if self.learn:
             self.prev[d], self.t_prev[d] = s * n_act + a, t
-            self.acc[d] = -np.where(x != z, env.DIST[z, x] * env.cost_per_km, 0.0)
+            self.acc[d] = 0.0 if self.busy_obj else -np.where(x != z, env.DIST[z, x] * env.cost_per_km, 0.0)
         return x
 
 
@@ -171,7 +183,7 @@ class LocalGreedy:
     def reset(self, n):
         pass
 
-    def credit(self, taxis, fares):
+    def credit(self, taxis, fares, hours):
         pass
 
     def __call__(self, env, d, z, w, h, t, idle):
@@ -181,15 +193,21 @@ class LocalGreedy:
         return tg[np.arange(d.size), score.argmax(axis=1)]
 
 
-def train_live(env, gamma_h, n_taxis, episodes=20, eps=(0.3, 0.05), log=print):
+def served_share(env, r, n_taxis):
+    """Share of the observed pickups that the fleet served (mean over the day)."""
+    return float(r["trips_per_hour"].mean() * n_taxis / env.R.sum(axis=2).mean())
+
+
+def train_live(env, gamma_h, n_taxis, episodes=20, eps=(0.3, 0.05), objective="income", log=print):
     """Let the fleet learn by running: each episode is a warm-up plus one week with the same shared table."""
-    L, history = Live(env, gamma_h), []
+    L, history = Live(env, gamma_h, objective=objective), []
     for ep in range(episodes):
         L.eps = eps[0] + (eps[1] - eps[0]) * ep / max(episodes - 1, 1)
         r = simulate_fleet(env, L, 1.0, n_taxis, seed=ep)
         history.append({"episode": ep + 1, "eps": L.eps, "net_per_hour": float(r["net_per_hour"].mean()),
-                        "trips_per_hour": float(r["trips_per_hour"].mean())})
-        log(f"episode {ep + 1}: net {history[-1]['net_per_hour']:.2f} USD/h, trips {history[-1]['trips_per_hour']:.2f}/h")
+                        "trips_per_hour": float(r["trips_per_hour"].mean()),
+                        "empty_share": 1 - float(r["busy_share"].mean()), "served_share": served_share(env, r, n_taxis)})
+        log(f"episode {ep + 1}: empty {history[-1]['empty_share']:.3f}, served {history[-1]['served_share']:.3f}")
     return L, history
 
 
