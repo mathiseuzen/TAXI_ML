@@ -12,6 +12,7 @@ the new mean numbers, and repeat with damping until the numbers stop moving.
 import numpy as np
 
 import policy as pol
+from policy import LR_MIN
 import simulator as sim
 
 DT = 1 / 12  # hours per step
@@ -32,6 +33,9 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
     next_dec = np.full(n, float(t0))  # time of its next decision
     rev, cost, trips = np.zeros(24), np.zeros(24), np.zeros(24)
     occ, occ_steps = np.zeros((7, 24, nz)), np.zeros((7, 24))
+    live_policy = getattr(policy, "live", False)  # a policy that sees the idle taxis around it (see Live)
+    if live_policy:
+        policy.reset(n)
 
     for k in range(int(round((days * 24 + WARMUP_H) / DT))):
         t = t0 + k * DT
@@ -41,7 +45,10 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
         d = np.flatnonzero((free_at <= t + 1e-9) & (next_dec <= t + 1e-9))  # idle taxis that decide now
         if d.size:
             z = zone[d]
-            x = policy(env, z, np.full(d.size, w), np.full(d.size, h))
+            if live_policy:
+                x = policy(env, d, z, w, h, t, np.bincount(zone[free_at <= t + 1e-9], minlength=nz))
+            else:
+                x = policy(env, z, np.full(d.size, w), np.full(d.size, h))
             move = x != z
             if move.any():
                 m, zm, xm = d[move], z[move], x[move]
@@ -64,6 +71,8 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
             s = ii[rank < arrivals[zi]]  # the first `arrivals` taxis of each zone get a client
             if s.size:
                 zs = zone[s]
+                if live_policy:
+                    policy.credit(s, env.F[w, h, zs])
                 dest = np.minimum((env.P_cdf[w, h, zs] < rng.random(s.size)[:, None]).sum(axis=1), nz - 1)
                 if live:
                     rev[h] += env.F[w, h, zs].sum()
@@ -99,6 +108,89 @@ def calibrate_scale(env, target=sim.TRIPS_PER_HOUR_TARGET, n_taxis=1000, iters=1
         rate = simulate_fleet(env, sim.stay, mid, n_taxis, seed=seed)["trips_per_hour"].mean()
         lo, hi = (mid, hi) if rate < target else (lo, mid)
     return float(np.sqrt(lo * hi))
+
+
+def peak_occupied(env):
+    """Most taxis carrying a client at the same time, in the busiest (weekday, hour): clients per hour x mean trip time.
+    No fleet smaller than this can serve the observed demand."""
+    pmf = np.diff(env.P_cdf, axis=3, prepend=0)
+    return float((env.R * np.einsum("whzk,hzk->whz", pmf, env.DUR)).sum(axis=2).max())
+
+
+CROWD_EDGES = (0.15, 0.5, 1.5)  # crowd bins: other idle taxis in the zone / clients per hour of the zone; see 11-live-fleet.md
+
+
+class Live:
+    """Policy shared by all taxis that sees how crowded its zone is, and that can learn while the fleet runs.
+
+    State: (weekday, hour, zone, crowd bin). Actions as in policy.py. Each taxi's last decision is updated when it
+    decides again, with the fares earned and the empty-drive cost in between (Q-learning, one table for all taxis).
+    """
+
+    live = True
+
+    def __init__(self, env, gamma_h, learn=True, eps=0.0, Q=None, seed=0):
+        shape = (7, 24, env.nz, len(CROWD_EDGES) + 1, 1 + env.k)
+        self.Q = np.zeros(shape, dtype=np.float32) if Q is None else Q
+        self.visits = np.zeros(self.Q.size, dtype=np.float32)
+        self.gamma, self.learn, self.eps, self.rng = gamma_h, learn, eps, np.random.default_rng(seed)
+
+    def reset(self, n):
+        self.prev, self.acc, self.t_prev = np.full(n, -1), np.zeros(n), np.zeros(n)
+
+    def credit(self, taxis, fares):
+        self.acc[taxis] += fares
+
+    def __call__(self, env, d, z, w, h, t, idle):
+        nz, n_act = env.nz, self.Q.shape[-1]
+        c = np.searchsorted(CROWD_EDGES, (idle[z] - 1) / np.maximum(env.R[w, h, z], 0.1))
+        s = ((w * 24 + h) * nz + z) * (len(CROWD_EDGES) + 1) + c
+        q = self.Q.reshape(-1, n_act)[s]
+        if self.learn:
+            ok = self.prev[d] >= 0
+            target = self.acc[d][ok] + self.gamma ** (t - self.t_prev[d][ok]) * q[ok].max(axis=1)
+            u, inv = np.unique(self.prev[d][ok], return_inverse=True)
+            n_u = np.bincount(inv)
+            self.visits[u] += n_u
+            Qf = self.Q.reshape(-1)
+            Qf[u] += np.maximum(LR_MIN, self.visits[u] ** -0.6) * (np.bincount(inv, target) / n_u - Qf[u])
+        a = q.argmax(axis=1)
+        a = np.where(self.rng.random(d.size) < self.eps, self.rng.integers(0, n_act, d.size), a)
+        x = pol.targets(env, z)[np.arange(d.size), a]
+        if self.learn:
+            self.prev[d], self.t_prev[d] = s * n_act + a, t
+            self.acc[d] = -np.where(x != z, env.DIST[z, x] * env.cost_per_km, 0.0)
+        return x
+
+
+class LocalGreedy:
+    """No learning: go to the near zone (or stay) with the most expected fare per idle taxi, minus the drive cost."""
+
+    live = True
+
+    def reset(self, n):
+        pass
+
+    def credit(self, taxis, fares):
+        pass
+
+    def __call__(self, env, d, z, w, h, t, idle):
+        tg = pol.targets(env, z)
+        rate = env.R[w, h][tg] * env.F[w, h][tg] / (idle[tg] + (tg != z[:, None]))  # a taxi arriving adds itself
+        score = rate - np.where(tg != z[:, None], env.DIST[z[:, None], tg] * env.cost_per_km, 0.0)
+        return tg[np.arange(d.size), score.argmax(axis=1)]
+
+
+def train_live(env, gamma_h, n_taxis, episodes=20, eps=(0.3, 0.05), log=print):
+    """Let the fleet learn by running: each episode is a warm-up plus one week with the same shared table."""
+    L, history = Live(env, gamma_h), []
+    for ep in range(episodes):
+        L.eps = eps[0] + (eps[1] - eps[0]) * ep / max(episodes - 1, 1)
+        r = simulate_fleet(env, L, 1.0, n_taxis, seed=ep)
+        history.append({"episode": ep + 1, "eps": L.eps, "net_per_hour": float(r["net_per_hour"].mean()),
+                        "trips_per_hour": float(r["trips_per_hour"].mean())})
+        log(f"episode {ep + 1}: net {history[-1]['net_per_hour']:.2f} USD/h, trips {history[-1]['trips_per_hour']:.2f}/h")
+    return L, history
 
 
 def softmax_policy(Q, temp=TEMP, seed=0):

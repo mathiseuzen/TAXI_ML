@@ -110,4 +110,4 @@ TAXI_ML/
 
 ## Methodology Notes
 
-In `docs/methodology/`: `01-data-cleaning.md`, `02-features.md`, `03-aggregation.md`, `04-baseline.md`, `05-simulator.md`, `06-policy.md`, `07-first-results.md`, `08-parameters.md`, `09-fleet.md`.
+In `docs/methodology/`: `01-data-cleaning.md`, `02-features.md`, `03-aggregation.md`, `04-baseline.md`, `05-simulator.md`, `06-policy.md`, `07-first-results.md`, `08-parameters.md`, `09-fleet.md`, `11-live-fleet.md`, `10-journal.md` (running summary of the whole project).
