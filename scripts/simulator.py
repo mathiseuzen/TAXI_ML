@@ -32,6 +32,7 @@ class Env:
         )
         d = d[d["year"].isin(years)] if years else d[d["split"] == split]
         self.zones = np.sort(pd.read_parquet(DEMAND, columns=["pu_zone"])["pu_zone"].unique())
+        self.years = tuple(years) if years else ((2022, 2023, 2024) if split == "train" else (2025, 2026))
         nz = self.nz = len(self.zones)
         zone_idx = {int(z): i for i, z in enumerate(self.zones)}
 

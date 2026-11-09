@@ -1,7 +1,8 @@
-"""Download NYC TLC yellow and green taxi trips (2022-01 to 2026-09) and the zone lookup.
+"""Download NYC TLC yellow and green taxi trips (2022-01 to 2026-09), the zone lookup and the TLC monthly industry report.
 
 Usage: python scripts/download_data.py
-Files already present in data/raw/ are skipped, so the script can be re-run safely.
+Files already present in data/raw/ are skipped, so the script can be re-run safely, except the monthly report
+(tlc_monthly_report.csv: vehicles on the road per month, see note 13), which the TLC updates every month and is fetched again.
 """
 import sys
 import urllib.error
@@ -12,6 +13,7 @@ BASE = "https://d37ci6vzurychx.cloudfront.net"
 RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
 TAXI_TYPES = ["yellow", "green"]
 START, END = (2022, 1), (2026, 9)
+MONTHLY_REPORT = "https://www.nyc.gov/assets/tlc/downloads/csv/data_reports_monthly.csv"
 
 
 def months():
@@ -23,13 +25,13 @@ def months():
             year, month = year + 1, 1
 
 
-def fetch(url, dest):
+def fetch(url, dest, refresh=False):
     """Return 'ok', 'skip' (already there) or an error message. Writes via a .part file."""
-    if dest.exists():
+    if dest.exists() and not refresh:
         return "skip"
     tmp = dest.parent / (dest.name + ".part")
     try:
-        with urllib.request.urlopen(url, timeout=60) as response, open(tmp, "wb") as f:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=60) as response, open(tmp, "wb") as f:
             while chunk := response.read(1 << 20):
                 f.write(chunk)
         tmp.replace(dest)
@@ -45,6 +47,7 @@ def fetch(url, dest):
 def main():
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     jobs = [(f"{BASE}/misc/taxi_zone_lookup.csv", RAW_DIR / "taxi_zone_lookup.csv")]
+    jobs.append((MONTHLY_REPORT, RAW_DIR / "tlc_monthly_report.csv"))
     for taxi_type in TAXI_TYPES:
         for year, month in months():
             name = f"{taxi_type}_tripdata_{year}-{month:02d}.parquet"
@@ -52,7 +55,7 @@ def main():
 
     failed = []
     for url, dest in jobs:
-        status = fetch(url, dest)
+        status = fetch(url, dest, refresh=dest.name == "tlc_monthly_report.csv")
         print(f"{status:>6}  {dest.name}")
         if status not in ("ok", "skip"):
             failed.append(dest.name)

@@ -9,12 +9,16 @@ The policy is learned by iteration (a mean-field equilibrium): train a Q table f
 rate of a zone is divided by the mean number of idle taxis there, simulate the whole fleet with that policy to measure
 the new mean numbers, and repeat with damping until the numbers stop moving.
 """
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 
 import policy as pol
 from policy import LR_MIN
 import simulator as sim
 
+REPORT = Path(__file__).resolve().parent.parent / "data" / "raw" / "tlc_monthly_report.csv"  # see 13-fleet-size.md
 DT = 1 / 12  # hours per step
 WARMUP_H = 12  # hours simulated before the measured week, so the fleet is not at its start positions
 TEMP = 3.0  # USD: the fleet policy picks an action with probability ~ exp(Q / TEMP); see 09-fleet.md
@@ -22,15 +26,18 @@ DAMPING = 0.5  # share of the newly measured idle-taxi numbers used in each iter
 
 
 def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
-    """Run n_taxis taxis for `days` days (after a warm-up). Returns rates per taxi-hour by hour of day, and the mean
-    number of idle taxis per (weekday, hour, zone)."""
+    """Run the fleet for `days` days (after a warm-up). `n_taxis` is a number, or an array [weekday, hour] of taxis on
+    duty (see fleet_profile). Returns rates per taxi-hour on duty by hour of day, and the mean number of idle taxis per
+    (weekday, hour, zone)."""
     rng = np.random.default_rng(seed)
-    n, nz = n_taxis, env.nz
+    profile = np.broadcast_to(np.asarray(n_taxis, dtype=float), (7, 24))
+    n, nz = int(np.ceil(profile.max())), env.nz  # n = pool of taxis; the ones on duty are those with a finite free_at
     t0 = -WARMUP_H
-    share = env.R[int((t0 // 24) % 7), int(t0 % 24)].cumsum()  # start positions follow the pickup share
-    zone = np.minimum(np.searchsorted(share, rng.random(n) * share[-1]), nz - 1)
-    free_at = np.full(n, float(t0))  # time at which the taxi is idle again (after an empty drive or a trip)
-    next_dec = np.full(n, float(t0))  # time of its next decision
+    zone = np.zeros(n, dtype=int)
+    on = np.zeros(n, dtype=bool)
+    free_at = np.full(n, np.inf)  # time at which the taxi is idle again (after an empty drive or a trip); off duty: never
+    next_dec = np.full(n, np.inf)  # time of its next decision
+    duty_hours = np.zeros(24)  # taxi-hours on duty, by hour of day
     rev, cost, trips = np.zeros(24), np.zeros(24), np.zeros(24)
     busy, edrive = np.zeros(24), np.zeros(24)  # hours carrying a client / driving empty to another zone
     occ, occ_steps = np.zeros((7, 24, nz)), np.zeros((7, 24))
@@ -42,6 +49,21 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
         t = t0 + k * DT
         w, h = int((t // 24) % 7), int(t % 24)
         live = t >= 0  # measure after the warm-up only
+
+        want, n_on = int(round(profile[w, h])), int(on.sum())  # taxis go on or off duty with the profile
+        if n_on > want:  # only idle taxis leave
+            idle_on = np.flatnonzero(on & (free_at <= t + 1e-9))
+            off = rng.choice(idle_on, min(n_on - want, idle_on.size), replace=False)
+            on[off], free_at[off], next_dec[off] = False, np.inf, np.inf
+        elif n_on < want:  # new taxis start where the pickups are
+            new = np.flatnonzero(~on)[: want - n_on]
+            share = env.R[w, h].cumsum()
+            zone[new] = np.minimum(np.searchsorted(share, rng.random(new.size) * share[-1]), nz - 1)
+            on[new], free_at[new], next_dec[new] = True, t, t
+            if live_policy:
+                policy.activate(new)
+        if live:
+            duty_hours[h] += on.sum() * DT
 
         d = np.flatnonzero((free_at <= t + 1e-9) & (next_dec <= t + 1e-9))  # idle taxis that decide now
         if d.size:
@@ -84,10 +106,11 @@ def simulate_fleet(env, policy, scale, n_taxis=1000, days=7, seed=0):
                 free_at[s] = t + env.DUR[h, zs, dest]
                 next_dec[s] = free_at[s]  # decide again when the trip ends
 
-    taxi_hours = n * days  # taxi-hours observed in each hour of the day
+    taxi_hours = np.maximum(duty_hours, 1e-9)  # taxi-hours on duty observed in each hour of the day
     return {
         "net_per_hour": (rev - cost) / taxi_hours,
         "trips_per_hour": trips / taxi_hours,
+        "trips_total": trips,  # trips served over the measured days, by hour of day
         "cost_per_hour": cost / taxi_hours,
         "revenue_per_hour": rev / taxi_hours,
         "busy_share": busy / taxi_hours,  # share of the time with a client; 1 - busy_share is the empty time
@@ -115,11 +138,27 @@ def calibrate_scale(env, target=sim.TRIPS_PER_HOUR_TARGET, n_taxis=1000, iters=1
     return float(np.sqrt(lo * hi))
 
 
-def peak_occupied(env):
-    """Most taxis carrying a client at the same time, in the busiest (weekday, hour): clients per hour x mean trip time.
-    No fleet smaller than this can serve the observed demand."""
+def occupied(env):
+    """Taxis carrying a client at the same time, by (weekday, hour): clients per hour x mean trip time."""
     pmf = np.diff(env.P_cdf, axis=3, prepend=0)
-    return float((env.R * np.einsum("whzk,hzk->whz", pmf, env.DUR)).sum(axis=2).max())
+    return (env.R * np.einsum("whzk,hzk->whz", pmf, env.DUR)).sum(axis=2)
+
+
+def peak_occupied(env):
+    """Most taxis carrying a client at the same time, in the busiest (weekday, hour). No fleet smaller than this can
+    serve the observed demand."""
+    return float(occupied(env).max())
+
+
+def fleet_profile(env):
+    """Yellow taxis on duty by (weekday, hour) for the years of `env`, see 13-fleet-size.md. Average over the week =
+    taxis on the road at one time in the TLC monthly report (vehicles per day x hours per day / 24, mean of the months
+    of those years). Shape over the week = taxis carrying a client (an assumption: the report has no hourly figures)."""
+    r = pd.read_csv(REPORT, thousands=",")
+    r = r[(r["License Class"] == "Yellow") & r["Month/Year"].str[:4].astype(int).isin(env.years)]
+    on_road = (pd.to_numeric(r["Vehicles Per Day"]) * pd.to_numeric(r["Avg Hours Per Day Per Vehicle"]) / 24).mean()
+    occ = occupied(env)
+    return occ / occ.mean() * on_road
 
 
 CROWD_EDGES = (0.15, 0.5, 1.5)  # crowd bins: other idle taxis in the zone / clients per hour of the zone; see 11-live-fleet.md
@@ -146,6 +185,9 @@ class Live:
 
     def reset(self, n):
         self.prev, self.acc, self.t_prev = np.full(n, -1), np.zeros(n), np.zeros(n)
+
+    def activate(self, taxis):  # a taxi that comes on duty has no earlier decision to update
+        self.prev[taxis], self.acc[taxis] = -1, 0.0
 
     def credit(self, taxis, fares, hours):
         self.acc[taxis] += hours if self.busy_obj else fares
@@ -183,6 +225,9 @@ class LocalGreedy:
     def reset(self, n):
         pass
 
+    def activate(self, taxis):
+        pass
+
     def credit(self, taxis, fares, hours):
         pass
 
@@ -193,9 +238,9 @@ class LocalGreedy:
         return tg[np.arange(d.size), score.argmax(axis=1)]
 
 
-def served_share(env, r, n_taxis):
-    """Share of the observed pickups that the fleet served (mean over the day)."""
-    return float(r["trips_per_hour"].mean() * n_taxis / env.R.sum(axis=2).mean())
+def served_share(env, r, n_taxis=None):
+    """Share of the observed pickups that the fleet served over the measured week (`n_taxis` is not needed any more)."""
+    return float(r["trips_total"].sum() / env.R.sum())
 
 
 def train_live(env, gamma_h, n_taxis, episodes=20, eps=(0.3, 0.05), objective="income", log=print):
