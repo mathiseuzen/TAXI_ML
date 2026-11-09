@@ -8,7 +8,7 @@ The policy decides, for an idle taxi, **where to go and when**: stay, or drive t
 |---|---|
 | State | Weekday (7), hour (24) and current zone (260): 43,680 states. |
 | Actions | 0 = stay; 1 to 8 = go to the k-th nearest zone (k = 8, team decision). 9 actions. |
-| Reward | Fare earned minus the empty-travel cost (8 USD per 100 km), summed over one decision. |
+| Reward | Fare earned minus the empty-travel cost (12.5 USD per 100 km since 2026-11-09, 8 before; the results of this note used 8), summed over one decision. |
 | Time | A decision lasts as long as the empty drive, the wait for a client and the trip. A taxi with no client at the end of the hour decides again at the next hour. |
 
 "Where" is the target zone, "when" is the hours of the day at which the policy chooses to move instead of staying.

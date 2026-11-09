@@ -10,6 +10,7 @@ A fleet of taxis that adapts to the other taxis: all of them share one policy th
 
 - **Cross-validation by year, inside 2022-2024.** Three folds, each one leaves a year out: the policy learns in the city built from the two other years and is run in the city of the held-out year. The demand, fares, trip destinations and durations of the city come only from the years of that role. Years are not shuffled, so each fold is one real year.
 - **Final test.** The policy learns on all of 2022-2024 and is run once on 2025-2026. Nothing was chosen on that period in this run.
+- **Empty-travel cost.** 0.125 USD/km (12.5 USD per 100 km), since 2026-11-09. The folds were run once at 8 USD per 100 km and again at 12.5; the empty and served shares did not change, the net income of B1 fell (for example 1.81 to 1.46 USD/h on test).
 - **Fleet size.** 1.5 times the peak number of occupied taxis of the *training* years (3,304 to 3,601 taxis), the same number in the held-out year.
 - **Policies.** Learned policy (objective: hours with a client, 40 training weeks, 5 % random actions at evaluation); B1, the zone with the most trips at this weekday and hour in the training years; B2, stay put.
 - **Measures.** Share of the time without a client (empty time, driving plus waiting), share of the observed pickups served, net USD per taxi-hour. Mean of 3 runs per policy and fold.
@@ -34,6 +35,6 @@ Share of the observed pickups served: learned 0.66 to 0.72, B2 0.15 to 0.36, B1 
 1. **Parameters were fixed before the cross-validation**, partly after looking at results on 2022-2024 and on 2025-2026 (note 11: the 5 % random rate, the crowd bins, the fleet size). The folds therefore do not give a fully clean estimate. They show that the gain is not tied to one year.
 2. **The fleet size is an assumption** (1.5 times the peak of occupied taxis). Note 11 shows the ranking holds at 1.0 and 2.0 times, but that was not repeated inside the folds.
 3. **One training run per fold.** The spread between folds mixes the year effect and the training randomness.
-4. **Empty-travel cost 8 USD per 100 km and discount 0.70 per hour** are not re-estimated per fold. The zone-pair distances come from 2022-2024 loaded trips, also in the held-out year.
+4. **Empty-travel cost 12.5 USD per 100 km (0.125 USD/km, the middle of the 0.10 to 0.15 USD/km fuel price checked for New York) and discount 0.70 per hour** are not re-estimated per fold. The cost does not enter the empty-time reward, so it changes only the net income reported; the empty shares are identical to a first run at 8 USD per 100 km. The zone-pair distances come from 2022-2024 loaded trips, also in the held-out year.
 5. **Absolute levels depend on the simulator** (mean fares and durations, 8 nearest zones, observed pickups taken as the whole demand). The 0.73 to 0.79 empty share is a simulator output, not a measure of real taxis.
 6. **The objective is empty time.** Income is reported but was not optimised in this run.

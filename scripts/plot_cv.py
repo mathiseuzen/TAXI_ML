@@ -24,8 +24,8 @@ GAMMA = pd.read_csv(REPORTS / "policy_tuning.csv").sort_values("net_train").iloc
 
 FIXED = (
     "FIXED PARAMETERS\n"
-    f"- Empty-travel cost (fuel): {sim.COST_PER_KM * 100:.0f} USD per 100 km\n"
-    f"  = {sim.COST_PER_KM:.2f} USD/km (team assumption)\n"
+    f"- Empty-travel cost (fuel): {sim.COST_PER_KM * 100:.1f} USD per 100 km\n"
+    f"  = {sim.COST_PER_KM:.2f} USD/km (fuel, 0.10-0.15 range)\n"
     f"- Fleet: {cv.FLEET_X} x peak occupied taxis\n"
     "  (about 3,500 taxis), same in every fold\n"
     f"- Targets: stay or {sim.N_NEIGHBORS} nearest zones\n"

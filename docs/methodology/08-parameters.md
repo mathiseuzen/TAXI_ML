@@ -13,7 +13,7 @@ Each parameter has one of four origins:
 
 | Parameter | Base value | Code | Origin | Tested values | Meaning |
 |---|---|---|---|---|---|
-| Empty-travel cost | 8 USD per 100 km (0.08 USD/km) | `COST_PER_KM` in `scripts/simulator.py` | Team assumption | 4, 8, 16 | Cost of driving without a passenger. Applied to the distance between the current and the target zone. |
+| Empty-travel cost | **12.5 USD per 100 km (0.125 USD/km) since 2026-11-09**; 8 USD per 100 km (0.08) before | `COST_PER_KM` in `scripts/simulator.py` | Team check: fuel costs 0.10 to 0.15 USD per km in New York, middle taken | 4, 8, 16 (one taxi, at 8 as base) | Cost of driving without a passenger. Applied to the distance between the current and the target zone. The results of notes 04 to 11 were computed at 8 USD per 100 km and were not rerun; note 12 uses 12.5. |
 | Distance unit conversion | 1.609344 km per mile | `scripts/simulator.py` | Fixed by the data | none | TLC `trip_distance` is in miles. Without this conversion the cost would be understated by about 40 %. |
 | Inter-zone distance | Average loaded-trip distance, 2022-2024 | `data/processed/zone_pair_distance.parquet` | Proxy | none | Stands in for the empty-drive distance, which is not observed. See [04-baseline](04-baseline.md). |
 | Fare | Average fare of the zone at that hour and weekday | `scripts/simulator.py` | Fixed by the data | none | Income earned on a trip. Variability is ignored. |

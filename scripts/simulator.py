@@ -16,7 +16,7 @@ DEMAND = ROOT / "data" / "processed" / "yellow_demand_hourly.parquet"
 TRANSITIONS = ROOT / "data" / "processed" / "yellow_transitions.parquet"
 PAIRS = ROOT / "data" / "processed" / "zone_pair_distance.parquet"
 
-COST_PER_KM = 8 / 100  # team assumption: 8 USD per 100 km of empty travel
+COST_PER_KM = 0.125  # USD per km of empty driving: fuel 0.10 to 0.15 USD/km in New York (team check), middle taken
 KM_PER_MILE = 1.609344  # TLC trip_distance is in miles
 N_NEIGHBORS = 8  # team decision: actions are stay or one of the 8 nearest zones
 TRIPS_PER_HOUR_TARGET = 2.0  # team decision: a taxi that stays put makes 2 trips per hour on average

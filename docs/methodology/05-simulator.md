@@ -21,7 +21,7 @@ The simulator is built for one split. `train` uses 2022-2024 and `test` uses 202
 A taxi is idle in zone `z`, at a weekday and an hour.
 
 1. **Decision.** The policy picks a target zone `x`. If `x = z`, the taxi stays.
-2. **Empty drive.** If `x ≠ z`, the taxi drives for the average duration of trips from `z` to `x` at that hour, and pays `distance(z, x) × 0.08 USD/km`. Distance in km is the TLC distance in miles × 1.609344.
+2. **Empty drive.** If `x ≠ z`, the taxi drives for the average duration of trips from `z` to `x` at that hour, and pays `distance(z, x) × COST_PER_KM` (0.125 USD/km since 2026-11-09; the results below used 0.08). Distance in km is the TLC distance in miles × 1.609344.
 3. **Wait.** In `x`, the wait for a client is exponential with rate `α × R`, where `R` is the number of pickups per hour of zone `x` at that weekday and hour. The rate is constant inside the hour. If no client comes before the end of the hour, the taxi stays idle until the next hour and the policy decides again. The rate can optionally be capped (`lambda_cap`, none by default); see [06-policy](06-policy.md).
 4. **Trip.** The dropoff zone is drawn from the observed flows of `x` at that slot. The trip lasts the average duration of that pair at that hour. The taxi earns the average fare of zone `x` at that slot.
 5. The taxi is now idle in the dropoff zone, and the loop restarts.
@@ -34,7 +34,7 @@ An episode lasts 24 hours from a random weekday, hour and starting zone. The sta
 
 | Decision | Choice | Why |
 |---|---|---|
-| Empty-travel cost | 0.08 USD per km | Team decision, 8 USD per 100 km. |
+| Empty-travel cost | 0.125 USD per km (12.5 USD per 100 km) | Team check of fuel price, 0.10 to 0.15 USD/km. The results of this note used 0.08 USD/km (8 USD per 100 km) and were not rerun. |
 | A taxi that stays put makes 2 trips per hour on average | **Apply**, to set `α` | Team decision. `α` cannot be measured: the data has no fleet size. |
 | Targets for a learned policy: the 8 nearest zones | **Apply** | Team decision, K = 8. Stored as `env.NEIGH`. The baselines are not limited to it: B1 goes to any zone. |
 | Mean durations, not random ones | **Apply** | Keeps the simulator simple. The variance of durations is ignored. |

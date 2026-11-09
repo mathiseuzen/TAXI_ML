@@ -17,7 +17,7 @@ The inputs are the demand table ([03-aggregation](03-aggregation.md)) and the zo
 | Demand | Trips per day that start in a zone at a slot, averaged over the days of the period. |
 | Fare | Average fare of trips starting in a zone at a slot, `fare_sum / fare_n`, over 2022-2024. Slots with no fare use the overall training average. |
 | Origin | Where the taxi is before the decision. Not observed, so it is drawn from the pickup share of the slot in the year being evaluated. |
-| Empty-travel cost | 8 USD per 100 km, a team assumption. Written as `COST_PER_KM = 8 / 100` in the script. |
+| Empty-travel cost | 8 USD per 100 km, a team assumption. Written as `COST_PER_KM = 8 / 100` in the script. The simulator now uses 12.5 USD per 100 km (note 08); this script and its results were not changed. |
 
 ## Distances between zones
 
