@@ -23,13 +23,14 @@ TRIPS_PER_HOUR_TARGET = 2.0  # team decision: a taxi that stays put makes 2 trip
 
 
 class Env:
-    """Parameters of the simulated city for one split ('train' = 2022-2024, 'test' = 2025-2026)."""
+    """Parameters of the simulated city for one split ('train' = 2022-2024, 'test' = 2025-2026), or for the given
+    years only (`years`, used for cross-validation by year; then `split` is ignored)."""
 
-    def __init__(self, split: str):
+    def __init__(self, split: str, years=None):
         d = pd.read_parquet(
-            DEMAND, columns=["pickup_date", "hour", "weekday", "pu_zone", "trips", "fare_sum", "fare_n", "split"]
+            DEMAND, columns=["pickup_date", "hour", "weekday", "pu_zone", "trips", "fare_sum", "fare_n", "split", "year"]
         )
-        d = d[d["split"] == split]
+        d = d[d["year"].isin(years)] if years else d[d["split"] == split]
         self.zones = np.sort(pd.read_parquet(DEMAND, columns=["pu_zone"])["pu_zone"].unique())
         nz = self.nz = len(self.zones)
         zone_idx = {int(z): i for i, z in enumerate(self.zones)}
@@ -47,7 +48,7 @@ class Env:
 
         # Transitions of this split: dropoff distribution P[w, h, x, k] and mean durations in hours.
         t = pd.read_parquet(TRANSITIONS)
-        t = t[t["is_test"] == (split == "test")]
+        t = t[t["year"].isin(years)] if years else t[t["is_test"] == (split == "test")]
         pu = np.searchsorted(self.zones, t["pu_zone"].to_numpy())
         do_known = t["do_zone"].isin(self.zones).to_numpy()
         do = np.where(do_known, np.searchsorted(self.zones, t["do_zone"].to_numpy()), pu)  # excluded dropoff: stay

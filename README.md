@@ -6,6 +6,8 @@ A Machine Learning project that aims to predict **where an idle taxi should go**
 
 Reposition an idle taxi between city zones to increase expected passenger pickups, while limiting empty travel.
 
+**Final goal:** a fleet of taxis that adapts to the other taxis. All taxis share one policy that sees how crowded its zone is (other idle taxis per client) and learns, by running the fleet, to cut the share of the time spent without a client. It is trained on 2022-2024 with cross-validation by year, tested once on 2025-2026, and compared with two baselines (stay put, go to the highest-demand zone). Method: `docs/methodology/11-live-fleet.md` and `12-cross-validation.md`. Results: `reports/figures/cv_*.png`.
+
 ## Installation
 
 ```bash
