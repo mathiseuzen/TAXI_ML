@@ -1,0 +1,66 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1.8cm]{geometry}
+\usepackage{booktabs,graphicx,enumitem}\usepackage{lmodern}
+\setlist{nosep,leftmargin=1.2em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{3pt}
+\pagestyle{empty}
+\graphicspath{{figures/}}
+
+\title{\vspace{-1.2cm}\textbf{Team 6 -- Smart Taxi Dispatch}\\[2pt]\large Model architecture and answer to the technical question}
+\date{}
+\begin{document}
+\maketitle\vspace{-1.4cm}
+
+\section*{1. How we built the solution}
+\textbf{Data.} NYC TLC yellow-taxi trips (Jan.\ 2022 -- Sep.\ 2026, 201M rows). Cleaning removes zones with no usable location (Unknown, Outside NYC, Newark, $\approx$0.6\%) and aberrant trips. Trips are aggregated by weekday, hour and pickup zone (262 zones) into demand, fares, drop-off flows and durations.
+\textbf{Simulator.} A taxi sits in one zone; it picks a target zone, drives empty for the mean duration of that zone pair (cost 0.125~USD/km), then waits. In the final version, 3\,000+ taxis share the demand: clients arrive per zone as a Poisson process with the observed hourly pickups, one idle taxi of the zone is chosen at random, and a client finding no taxi is lost. The fleet size follows the TLC monthly report (about 2\,230 taxis on duty in 2022 to 3\,130 in 2025, with an hourly shape proportional to occupied taxis).
+\textbf{Iterations.} (i) one taxi, income reward, tabular Q-learning; (ii) fleet at equilibrium, but demand was calibrated to a target, which put the answer into the input; (iii) final \emph{live fleet}: observed demand at scale 1, taxis see the crowd in their zone and learn together.
+
+\section*{2. Final RL formulation}
+\begin{itemize}
+\item \textbf{State:} (weekday, hour, current zone, crowd bin), crowd = other idle taxis in the zone / clients per hour of the zone, 4 bins (edges 0.15, 0.5, 1.5).
+\item \textbf{Actions:} stay, or reposition to one of the 8 nearest zones (9 actions).
+\item \textbf{Reward:} hours with a client (objective: cut the empty share). Income minus empty-drive cost is also reported but not optimised. Discount $\gamma=0.70$/h, chosen on one-taxi income.
+\item \textbf{Algorithm:} tabular Q-learning, one Q table shared by all taxis, updated when a taxi decides again (end of trip or new hour). 40 episodes (12\,h warm-up + 1 week), $\varepsilon$ from 30\% to 5\%, learning rate $\max(0.02,n^{-0.6})$.
+\item \textbf{Why tabular:} 7\,days$\times$24\,h$\times$262 zones$\times$4 bins is small enough, a table is auditable, and zone-level policies can be inspected (when and where taxis move).
+\end{itemize}
+
+\section*{3. Answer to the question}
+\emph{``What evidence will convince you that your RL agent has learned a useful policy rather than simply performing well in the training environment?''}
+
+We rely on four pieces of evidence, all in the repository.
+\begin{enumerate}
+\item \textbf{Temporal hold-out.} Training uses 2022--2024 only; the policy is run once on 2025--2026, with that period's demand, fares and fleet (25\% larger than in training). No data later than the training years is used to learn.
+\item \textbf{Leave-one-year-out cross-validation} inside 2022--2024: learn in the city of two years, run in the city of the third, so each fold is a real unseen year.
+\item \textbf{Baselines under identical rules:} B1 (highest-demand zone) and B2 (stay put), 3 runs per policy and fold.
+\item \textbf{Behavioural check:} we look at \emph{what} the policy does by hour (figure), instead of only its score.
+\end{enumerate}
+
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+Empty share (lower is better) & val 2022 & val 2023 & val 2024 & \textbf{test 2025--26}\\
+\midrule
+B2 stay put & 0.759 & 0.767 & 0.746 & 0.709\\
+B1 highest-demand zone & 0.951 & 0.953 & 0.955 & 0.962\\
+\textbf{Learned policy} & \textbf{0.701} & \textbf{0.716} & \textbf{0.713} & \textbf{0.699}\\
+Share of pickups served (B2 / learned) & 0.56/0.69 & 0.59/0.70 & 0.63/0.71 & 0.67/0.70\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Reading.} The learned policy beats both baselines in all four folds, including the unseen 2025--26. This is evidence of transfer, \textbf{but a modest one}: the gain over staying put shrinks (5.8, 5.1, 3.3, then 1.0 points) and on the test it is probably within the spread between runs (not measured). The share served (0.70 vs.\ 0.67) is the clearer test signal. By hour, the policy wins at night and in the evening (0.72 vs.\ 0.81 at 0\,h) but loses between 6\,h and 16\,h, so it is not uniformly better.
+
+\textbf{Limits we state openly.}
+(1) Some parameters (5\% random actions, crowd bins) were fixed after seeing results on 2022--2024 and 2025--2026, so the folds are not a perfectly clean estimate.
+(2) Hold-out data comes from the same simulator, with the same assumptions (no traffic, lost clients, hourly fleet shape assumed): empty shares of 0.70--0.77 are simulator outputs, against about 0.50 for real taxis per TLC.
+(3) The test mixes a new year and a larger fleet; we did not separate them.
+(4) One training run per fold.
+\textbf{Next evidence} we would add: several training seeds with confidence intervals, a fleet-shape variation, and a crowd-bin sensitivity test, to show the gain survives a change of simulator assumptions, not only a change of year.
+
+\begin{center}
+\includegraphics[width=0.78\linewidth]{cv_by_hour.png}
+\end{center}
+\end{document}
