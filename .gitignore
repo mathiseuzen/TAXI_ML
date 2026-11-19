@@ -21,3 +21,7 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Outputs of training, evaluation and the map (models, CSV, figures), and the Kaggle zip
+outputs/
+dist/

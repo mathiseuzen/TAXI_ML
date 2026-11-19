@@ -14,7 +14,7 @@ You write the methodology notes for the TAXI_ML project. The notes are for a rea
 
 ## How to write a note
 
-Follow the structure of the existing notes (read `docs/methodology/01-data-cleaning.md` and `02-features.md` first and match their layout):
+Follow the structure of the existing notes (the old notes are in `archive/docs/methodology/`; match the layout of `01-data-cleaning.md` there):
 
 1. A one-paragraph purpose: what the step does and where its output goes.
 2. One table per decision group, with the columns the existing notes use. A decision row always gives the rule, the number of rows affected, the decision, and the reason.

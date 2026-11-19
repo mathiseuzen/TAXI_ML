@@ -1,115 +1,60 @@
-# TAXI_ML — Smart Taxi Dispatch and Repositioning
+# TAXI_ML — Moving idle taxis to cut empty time
 
-A Machine Learning project that aims to predict **where an idle taxi should go** to maximize passenger pickups while limiting empty travel and waiting time.
+Machine learning project on the NYC TLC trip records (yellow and green taxis, January 2022 to September 2026).
 
-## Problem
+**Goal:** reduce the share of time a taxi spends without a client (waiting, or driving empty) for the **whole fleet**, by sending idle taxis where the clients will be, by hour and day. Income is not optimised. The share of clients served is reported next to it, so that a policy cannot look good by abandoning clients.
 
-Reposition an idle taxi between city zones to increase expected passenger pickups, while limiting empty travel.
+**Model:** one Q-network (Double DQN) shared by every taxi of both fleets, trained in a simulator of the real fleets (≈ 2,200 to 3,100 yellow and 45 to 75 green taxis on the road at a time, from the TLC monthly report). It is compared with three rules: B0 stay put, B1 go to the busiest nearby zone, B2 balance clients and taxis.
 
-**Final goal:** a fleet of taxis that adapts to the other taxis. All taxis share one policy that sees how crowded its zone is (other idle taxis per client) and learns, by running the fleet, to cut the share of the time spent without a client. It is trained on 2022-2024 with cross-validation by year, tested once on 2025-2026, and compared with two baselines (stay put, go to the highest-demand zone). Method: `docs/methodology/11-live-fleet.md` and `12-cross-validation.md`. Results: `reports/figures/cv_*.png`. Every parameter, fixed or variable, with its status and whether it was tested: `docs/parameters/README.md`.
+The earlier version of the project (single-taxi Q-learning, income objective, older simulator) is in `archive/`. Its results are not comparable with the new ones.
+
+## Pipeline
+
+| Step | Command | Where it runs | Output |
+|---|---|---|---|
+| 1. Download the raw data (3.2 GB) | `python -m taxi.download` | local | `data/raw/` |
+| 2. Build the compact tables (≈ 5 min) | `python -m taxi.prepare` | local | `data/processed/` (34 MB) |
+| 3. Build the Kaggle zip | `python kaggle/build_dataset.py` | local | `dist/taxi_fleet_kaggle.zip` |
+| 4. Train, evaluate, draw | `kaggle/taxi_fleet_train.ipynb` | Kaggle, GPU | `taxi_outputs.zip` |
+| 5. Watch the fleet on the map | `python -m taxi.viz` | local | window |
+
+Steps 4 can also run locally: `python -m taxi.train`, `python -m taxi.evaluate --split test`, `python -m taxi.report`.
+
+### On Kaggle
+
+1. *Datasets > New dataset*: upload `dist/taxi_fleet_kaggle.zip` (Kaggle unzips it).
+2. *Code > New notebook > File > Import notebook*: `kaggle/taxi_fleet_train.ipynb`. Accelerator: GPU. *Add Input*: the dataset of step 1.
+3. *Run all* (≈ 2 h for 500 training days). Download `taxi_outputs.zip` from the *Output* tab and unzip it into `outputs/`.
+
+## Data split
+
+| Split | Years | Used for |
+|---|---|---|
+| train | 2022-2023 | the simulated days the model learns on; the demand forecast that the taxis see |
+| val | 2024 | choosing the saved model |
+| test | 2025-2026 | the final comparison, once |
+
+## The map
+
+`python -m taxi.viz [--split test] [--model outputs/dqn_best.npz]`: the zones coloured by client demand (heatmap), the taxis moving on it (client on board, idle, driving empty), and sliders for the day, the hour, the demand level and the speed; buttons for the policy and the fleet colour. The DQN is offered when its model file exists.
 
 ## Installation
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
-pip install -r requirements.txt
+.venv\Scripts\activate        # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt   # torch is only needed to train
 ```
 
-## Data
-
-Open dataset: **NYC Taxi Trip Records**, yellow and green taxis, monthly PARQUET files, January 2022 to September 2026.
-
-Data is not versioned on GitHub (see `.gitignore`). To download it into `data/raw/`:
-
-```bash
-python scripts/download_data.py
-```
-
-Files already downloaded are skipped.
-
-**Yellow vs. green taxis:** yellow taxis (medallion licence) can pick up passengers anywhere in the city. Green taxis, introduced in 2013, may only pick up passengers on street hails outside Manhattan and north of Manhattan (above W 110 St / E 96 St). Green files also have a `trip_type` field.
-
-**Reference documents** (in `docs/reference/`):
-- `trip_record_user_guide.pdf`: TLC overview, history and data download method.
-- `data_dictionary_trip_records_yellow.pdf`: column descriptions for yellow trip files.
-- `data_dictionary_trip_records_green.pdf`: column descriptions for green trip files.
-
-## Formulation
-
-| Element | Description |
-|---|---|
-| **State** | Current zone, time of day, historical zone demand, estimated idle time |
-| **Actions** | Stay in place, or move to a feasible neighboring zone |
-| **Reward** | Simulated fare income − repositioning cost − waiting cost − operating cost |
-
-## Work Plan
-
-1. **Aggregation**: group trips by time slot and zone.
-2. **Simulator**: build a zone-based simulator with explicit pickup and travel assumptions.
-3. **Policy**: train a repositioning policy (reinforcement learning or an equivalent method).
-4. **Evaluation**: test on dates later than the training period, to avoid temporal leakage.
-
-## Baselines
-
-- **Stay-put**: the taxi never moves.
-- **Highest-demand zone**: the taxi moves toward the zone with the most historical demand.
-
-## Analysis Questions
-
-- How does the policy change during rush hour?
-- How sensitive are the results to travel costs?
-- Which aspects of demand cannot be observed from completed trips (unmet demand, riders who give up, etc.)?
-
-## Figures
-
-- `reports/figures/yellow_pickups_by_zone.png`: share of yellow-taxi pickups per zone (top 15), one panel per year, on a shared scale. Generated by `scripts/plot_zone_distribution.py`.
-- `reports/figures/yellow_hourly_demand_heatmap.png`: average pickups per hour of day, for the top 15 zones, one panel per year. Generated by `scripts/plot_hourly_demand.py`.
-- `reports/figures/baselines_comparison_by_year.png`: expected net USD per trip by hour for the two baselines (highest-demand zone net of travel cost, and stay-put), one panel per year. Generated by `scripts/baselines.py`.
-- `reports/figures/simulator_baselines_by_hour.png`: the same two baselines replayed in the simulator, by hour of day: net income and trips per taxi-hour, on the 2022-2024 and 2025-2026 parameters. Generated by `scripts/plot_simulator.py`.
-- `reports/figures/policy_vs_baselines_by_hour.png`: the learned policy against the two baselines, net income and trips per taxi-hour by hour of day, on the 2022-2024 and 2025-2026 parameters. Generated by `scripts/plot_policy.py`.
-- `reports/figures/policy_where_when.png`: when the policy moves taxis (weekday by hour) and its ten most frequent destinations. Generated by `scripts/plot_policy.py`.
-- `reports/figures/policy_sensitivity.png`: the three policies for one taxi when one assumption changes at a time. Generated by `scripts/plot_policy.py`.
-- `reports/figures/fleet_vs_baselines_by_hour.png`: a fleet of 1,000 taxis that share the demand, the policies by hour of day. Generated by `scripts/plot_fleet.py`.
-- `reports/figures/fleet_distribution.png`: where the idle taxis wait, in the 15 zones with the most demand. Generated by `scripts/plot_fleet.py`.
-- `reports/figures/fleet_summary.png`: learning of the fleet policy, and effect of the demand level. Generated by `scripts/plot_fleet.py`.
-
-## Repository Structure
+## Repository
 
 ```
-TAXI_ML/
-├── README.md
-├── .gitignore
-├── requirements.txt
-├── scripts/
-│   ├── download_data.py          # download the monthly files into data/raw/
-│   ├── build_aggregates.py       # clean the trips and build the demand and flows tables
-│   ├── zone_pair_distance.py     # average trip distance per (pickup zone, dropoff zone) pair
-│   ├── baselines.py              # the two baselines, compared by year (per trip)
-│   ├── build_transitions.py      # flows table compacted into a pickup-to-dropoff transition table
-│   ├── simulator.py              # zone-level taxi simulator
-│   ├── run_simulator.py          # the two baselines replayed in the simulator
-│   ├── plot_simulator.py         # chart of the simulator results by hour
-│   ├── policy.py                 # tabular Q-learning policy
-│   ├── run_policy.py             # tune, train and evaluate the policy against the baselines
-│   ├── run_sensitivity.py        # retrain under other assumptions (partly run, see note 06)
-│   ├── plot_policy.py            # charts of the policy
-│   ├── recommend.py              # where should an idle taxi go: query the trained policy
-│   ├── fleet.py                  # fleet simulator (taxis share the demand) and equilibrium learning
-│   ├── run_fleet.py              # learn the fleet policy and compare it with the baselines
-│   ├── plot_fleet.py             # charts of the fleet runs
-│   ├── plot_zone_distribution.py
-│   └── plot_hourly_demand.py
-├── docs/
-│   ├── methodology/    # cleaning, features, aggregation, baselines (Markdown)
-│   └── reference/      # TLC user guide and data dictionaries (PDF)
-├── reports/
-│   └── figures/        # generated charts (PNG)
-└── data/               # not versioned
-    ├── raw/            # monthly TLC files and taxi_zone_lookup.csv
-    └── processed/      # demand, flows, transitions and zone-pair distance tables (Parquet)
+taxi/            the package: config, download, prepare, sim, policies, model, train, evaluate, report, viz
+kaggle/          build_dataset.py (zip for Kaggle) and taxi_fleet_train.ipynb
+docs/methodology 00-journal (decisions and log), 01-data, 02-simulator, 03-model
+docs/reference/  TLC user guide and data dictionaries (PDF)
+archive/         the earlier version: code, figures, notes
+data/, outputs/, dist/   not versioned
 ```
 
-## Methodology Notes
-
-In `docs/methodology/`: `01-data-cleaning.md`, `02-features.md`, `03-aggregation.md`, `04-baseline.md`, `05-simulator.md`, `06-policy.md`, `07-first-results.md`, `08-parameters.md`, `09-fleet.md`, `11-live-fleet.md`, `10-journal.md` (running summary of the whole project).
+**Yellow vs green:** yellow taxis may pick up anywhere. Green taxis may only pick up street hails outside Manhattan below W 110 St / E 96 St and outside the airports; in the simulator a green taxi only serves green clients and only moves to zones where green pickups exist.
