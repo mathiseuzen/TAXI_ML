@@ -4,7 +4,8 @@ Action 0 = stay; action k (1..K) = drive empty to the k-th nearest zone (sim.Cit
 Features of a taxi, for its zone and its K nearest zones (9 candidates):
   expected pickups this hour and next hour (train-years mean, the forecast), idle taxis of its colour there,
   waiting clients, pickups of the last ~30 minutes, taxis about to free up there (within 15 min), drive time,
-  and whether the move is allowed (green taxis, moves over MAX_MOVE minutes);
+  whether the move is allowed (green taxis, moves over MAX_MOVE minutes), clients lost there in the last ~30 minutes,
+  and the B2 pressure (expected clients in 30 min per competing taxi);
 plus time of day (sin, cos), weekday (one-hot) and colour.
 """
 import numpy as np
@@ -12,7 +13,8 @@ import numpy as np
 from .sim import MAX_MOVE
 
 N_CAND = 9
-N_PER = 8
+N_PER = 10
+N_PER_V1 = 8  # features per candidate of the run-1 model (the first 8 of the list)
 N_FEAT = N_CAND * N_PER + 10
 
 
@@ -27,10 +29,11 @@ def features(sim, idx):
     tt[:, 0] = 0
     mask = c.ALLOWED[cc, cand] & (tt <= MAX_MOVE)
     mask[:, 0] = True
+    idle, queue, inbound = sim.idle_counts()[cc, cand], sim.queue_counts()[cc, cand], sim.inbound_counts()[cc, cand]
+    pressure = (c.H[cc, sim.w, h, cand] * 0.5 + queue) / np.maximum(idle + inbound + (np.arange(N_CAND) > 0), 1)
     per = np.stack([np.log1p(c.H[cc, sim.w, h, cand]), np.log1p(c.H[cc, nw, nh, cand]),
-                    np.log1p(sim.idle_counts()[cc, cand]), np.log1p(sim.queue_counts()[cc, cand]),
-                    np.log1p(sim.recent[cc, cand]), np.log1p(sim.inbound_counts()[cc, cand]),
-                    tt / 30, mask], axis=-1)
+                    np.log1p(idle), np.log1p(queue), np.log1p(sim.recent[cc, cand]), np.log1p(inbound),
+                    tt / 30, mask, np.log1p(sim.lost[cc, cand]), np.log1p(pressure)], axis=-1)
     a = 2 * np.pi * (sim.t % 1440) / 1440
     glob = np.zeros((idx.size, 10), "float32")
     glob[:, 0], glob[:, 1] = np.sin(a), np.cos(a)

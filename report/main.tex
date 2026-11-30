@@ -1,0 +1,791 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\emergencystretch=2em
+\captionsetup{font=small,labelfont=bf}
+% results of the final Kaggle run that are not in yet: red, easy to find (grep \pending)
+\newcommand{\pending}[1]{\textcolor{red}{[#1]}}
+\newcommand{\pp}{\,pp}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Telling idle taxis where to wait:\\ cutting the empty time of the New York taxi fleet\\ with a fleet simulator and reinforcement learning}
+\author{Machine Learning final project}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A New York yellow taxi on duty carries no client about half of the time. We ask how much of this empty time the
+fleet as a whole could save if every idle taxi were told where to wait. From 199 million TLC trip records
+(2022--2026) and the TLC monthly industry report we build a minute-by-minute simulator of the yellow and green fleets
+at their real size (about 3{,}000 taxis on duty), with clients drawn at the observed pickups. Policies decide, for
+every idle taxi, whether to stay or to drive empty to one of its 8 nearest zones. We compare three hand-written rules
+with learned policies: a Double DQN shared by all taxis (run~1), and in the final run a DQN with richer features, a
+centralised min-cost rebalancing planner (B3 flow) and a direct policy search by Evolution Strategies on the fleet
+objective itself, both on a linear scoring rule and on the settings of the planner (B3 ES). Years are split chronologically (train 2022--23, validation 2024, test
+2025--26). On 28 test days, with the same clients for every policy, the run-1 DQN lowers the fleet empty share from
+57.3\,\% (best rule) to 55.7\,\%, a paired difference of $-1.55$\pp{} (95\,\% CI $[-1.85, -1.28]$, better on 28 of 28
+days), while serving 94.0\,\% of clients instead of 91.5\,\%. In the final run the best policy, chosen on
+validation, is B3 ES: the rebalancing planner whose five settings are learned by Evolution Strategies. On the 28 test
+days it lowers the fleet empty share to 52.6\,\%, a paired difference of $-4.63$\pp{} against the best rule (95\,\% CI
+$[-5.01,-4.24]$, better on 28 of 28 days), and serves 97.0\,\% of clients. It also beats the hand-tuned planner
+($-0.99$\pp{}, 28 of 28 days), the DQNs ($-1.5$\pp{}) and ES on a linear rule ($-1.1$\pp{}). Its advantage keeps its sign
+in all 10 changed simulator settings.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Introduction and objective}
+%=====================================================================
+
+The TLC monthly report gives, for every month, the number of taxis on duty and the time they spend with a client.
+In 2025--2026 a yellow taxi on duty has a client on board 47--48\,\% of the time: the other half is spent waiting at
+a stand, cruising, or driving to a client. Part of this empty time is unavoidable (demand is low at night, trips end
+where nobody wants a taxi), but part of it comes from taxis waiting in the wrong place while clients elsewhere wait
+or give up.
+
+\paragraph{Objective.} The objective was fixed by the team at the start and is not changed in this report:
+\begin{itemize}
+\item \textbf{minimise the fleet empty share}: on-duty taxi-minutes without a client divided by all on-duty
+taxi-minutes, yellow and green pooled;
+\item \textbf{co-metric: the served share}, clients picked up divided by clients who asked for a taxi. It is
+reported next to the empty share so that a policy cannot look good by abandoning clients;
+\item \textbf{the lever}: where an idle taxi waits. An idle taxi may stay where it is or drive empty to a nearby zone.
+Prices, fleet size and working hours are not touched;
+\item \textbf{the fleet view}: the measure is the whole fleet, not one driver. Driver income is not optimised and fares
+are not even read.
+\end{itemize}
+
+\paragraph{Approach.} Real repositioning decisions cannot be tested on the street, so we build a simulator of the
+two fleets from the open data (Section~\ref{sec:sim}), check that simple rules give an empty share close to the real
+one, and compare policies inside it on days of years never used for training (Section~\ref{sec:eval}). The learning
+problem is a large cooperative multi-agent problem: several thousand taxis act at once, with one shared policy, as in multi-agent fleet management \cite{lin2018fleet}.
+
+\paragraph{Contributions.}
+(1) A reproducible pipeline from 3.2\,GB of raw TLC files to four compact tables (34\,MB) and a fleet simulator at
+real scale, calibrated against the TLC report without fitted parameters.
+(2) A paired evaluation protocol: every policy meets exactly the same clients on the same days, and differences are
+reported with a day-level bootstrap interval, a sign test and the seed noise.
+(3) A comparison of rules, a central planner, a value-based learner (DQN) and a direct policy search (ES) on the
+same fleet objective.
+
+%=====================================================================
+\section{Data}\label{sec:data}
+%=====================================================================
+
+\subsection{Sources}
+All data are public files of the NYC Taxi and Limousine Commission (TLC) \cite{tlc}:
+\begin{itemize}
+\item yellow and green trip records, one parquet file per month, January 2022 to September 2026 (57 months each):
+201{,}438{,}045 yellow and 3{,}262{,}845 green trips, 204{,}700{,}890 in total. Only four columns are read: pickup
+time, dropoff time, pickup zone, dropoff zone;
+\item the taxi zone shapefile (263 zones with an identifier in 1--263), used for zone centroids and outlines;
+\item the TLC monthly industry report: per licence class and month, vehicles per day, hours per vehicle per day,
+trips per day and minutes per trip (2022-01 to 2026-07).
+\end{itemize}
+
+\subsection{Cleaning}
+A trip is kept only if it passes three tests (Table~\ref{tab:clean}). Fares, distances and payment types are not
+read: a trip with a zero fare is still a client a taxi picked up and carried, so it counts as demand and as busy
+time.
+
+\begin{table}[h]
+\centering\small
+\caption{Cleaning rules. Each rule is counted on its own (a trip failing two rules appears twice).}
+\label{tab:clean}
+\begin{tabular}{lrrl}
+\toprule
+Rule & Trips removed & Share & Reason \\
+\midrule
+Pickup and dropoff zone in 1--263 & 2{,}473{,}640 & 1.21\,\% & 264/265 = unknown / outside NYC \\
+Duration 1--180 min & 3{,}602{,}515 & 1.76\,\% & meter errors \\
+Pickup inside the month of the file & 3{,}871 & 0.002\,\% & bad timestamps \\
+\midrule
+\textbf{Kept (all three)} & \textbf{198{,}902{,}279} & \textbf{97.2\,\%} & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Four compact tables}
+The raw data are 114 monthly Parquet files (columnar format: only the four needed columns are read, month by month, so
+the 200 million trips never sit in memory at once). \code{python -m taxi.prepare} turns them into four tables
+(34.6\,MB in all), the only input of the simulator and of the training: \code{demand.parquet}, \code{od.parquet},
+\code{zones.npz} (numpy arrays) and \code{fleet.csv}. They replace about 200 million rows by aggregated counts, which is
+what lets the simulator load a whole city in a few seconds and run on Kaggle (Section~\ref{sec:kaggle}):
+\begin{itemize}
+\item \code{demand}: pickups per colour, date, hour and zone (6.0 million rows);
+\item \code{od}: trips and summed duration per colour, year, day type (weekday/weekend), hour, pickup zone and
+dropoff zone (4.6 million rows): destinations, trip durations and travel times;
+\item \code{zones}: centroid, borough, name and outline of the 263 zones (Figure~\ref{fig:zones});
+\item \code{fleet}: per colour and month, taxis on the road $=$ vehicles per day $\times$ hours per vehicle $/24$,
+and real occupancy $=$ trips per day $\times$ minutes per trip $/$ (vehicles per day $\times$ hours per vehicle $\times 60$).
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{zones.png}
+\caption{Mean pickups per day and zone (log scale), yellow and green, 2022--2026. Demand is concentrated in Manhattan
+below Central Park and at the two airports (JFK, LaGuardia).}
+\label{fig:zones}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Fleet table: yearly means of the TLC monthly report (2026 = January to July).}
+\label{tab:fleet}
+\begin{tabular}{lrrrr}
+\toprule
+Year & Yellow on the road & Green on the road & Yellow occupancy & Green occupancy \\
+\midrule
+2022 & 2{,}235 & 74 & 0.53 & 0.35 \\
+2023 & 2{,}427 & 71 & 0.49 & 0.32 \\
+2024 & 2{,}699 & 60 & 0.47 & 0.31 \\
+2025 & 3{,}132 & 53 & 0.48 & 0.32 \\
+2026 & 2{,}995 & 45 & 0.47 & 0.34 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:fleet} gives the reference of the whole project: in reality the empty share of a yellow taxi is about
+$1-0.48 = 0.52$ in 2025--2026. The green fleet is small (under 100 taxis on the road against about 3{,}000 yellow),
+so fleet-wide numbers are dominated by yellow taxis.
+
+\subsection{Chronological split}
+The years are split in time, never at random, so that no information of an evaluated year enters a decision:
+\begin{itemize}
+\item \textbf{train, 2022--2023} (730 days): the simulated days the learned policies train on; the demand forecast
+every policy sees (mean pickups per colour, weekday, hour and zone); the empty-drive travel times;
+\item \textbf{validation, 2024} (366 days): choice of the saved model (lowest empty share on 8 fixed days);
+\item \textbf{test, 2025--2026} (638 days, to September 2026): the final comparison, run once.
+\end{itemize}
+Inside a split the simulator uses that split's own pickups and flows (which clients appear, where they go, how long
+their trip lasts), but everything a policy sees as a forecast comes from the train years only.
+
+%=====================================================================
+\section{Fleet simulator}\label{sec:sim}
+%=====================================================================
+
+\code{taxi/sim.py} simulates one full day of both fleets in steps of one minute, from 23:00 the evening before
+(60 minutes of warm-up, not measured) to midnight. Each minute:
+\begin{enumerate}
+\item trips and empty drives that end leave their taxi idle in the new zone;
+\item taxis go on or off duty so that the number on duty follows the fleet profile; taxis that go off duty are drawn
+among the idle ones, new taxis appear where pickups are expected;
+\item in every zone and colour, new clients arrive as a Poisson count with mean equal to the \emph{observed} pickups of
+that date, hour and zone divided by 60; each client gets a destination drawn from the observed flows of the split
+for that colour, day type, hour and pickup zone;
+\item waiting clients, oldest first, are matched to an idle taxi of their colour, first in their zone, then ring by
+ring in the 8 nearest zones within 10 minutes of drive (\code{MATCH\_RADIUS}); a client not matched after 10 minutes
+(\code{PATIENCE}) is lost;
+\item idle taxis whose decision is due ask the policy: stay (then decide again in 10 minutes) or drive empty to one of
+the 8 nearest zones (then decide on arrival). Moves longer than 20 minutes are not offered; green taxis may only move
+to the 137 zones with green street-hail pickups. In the final simulator the taxis that decide in the same minute
+decide in 4 random groups, each group seeing the moves of the previous ones;
+\item every on-duty taxi adds the minute to its busy time (client on board) or empty time (waiting, driving to a
+client, driving empty to another zone).
+\end{enumerate}
+
+\paragraph{Durations and travel times.} A served client keeps the taxi busy for the mean observed duration of trips of
+that colour, day type, hour and zone pair, multiplied by a lognormal noise of mean 1 and $\sigma=0.3$. Empty drives
+use the mean duration of observed loaded trips between the two zones at that hour (train years, pairs with at least
+3 trips), otherwise the straight-line distance at the median speed of the hour plus 2 minutes.
+
+\paragraph{Fleet profile.} The TLC report has no hourly figure. The number of taxis on duty of a colour is
+\[
+N(\text{year}, \text{weekday}, h) = \text{level(year)} \times \big(m\, \tilde S(\text{weekday},h) + (1-m)\big),
+\]
+where level is the yearly mean of taxis on the road (Table~\ref{tab:fleet}), $\tilde S$ is the weekly curve of taxis
+carrying a client implied by the demand and the trip durations, normalised to mean 1, and $m=$\code{SHAPE\_MIX}$=0.5$
+mixes it with a flat line. The weekly mean of the profile equals the TLC level. $m$ is an assumption; its effect is
+tested in Section~\ref{sec:sens}.
+
+\paragraph{Common random numbers.} The simulator keeps a separate random generator for the demand (arrivals,
+destinations, trip-duration noise). With the same day and seed, every policy therefore meets exactly the same clients
+at the same minutes; only the decisions differ.
+
+\paragraph{Calibration against reality.} The simulator has no fitted parameter. The check is whether simple rules
+give an empty share near the real one. Table~\ref{tab:calib} shows the yellow fleet on the 28 test days of
+Section~\ref{sec:results}: a fleet that never moves (B0) is far from reality (63\,\% empty, 23\,\% of clients lost),
+because real drivers do move; the balance rule B2 is about 5 points above the real 0.52 while serving 92\,\% of
+clients. The simulator is thus somewhat pessimistic, and the gap is of the same size as the gains we measure; we
+therefore compare policies with each other in the same simulator and do not claim absolute real-world savings.
+
+\begin{table}[h]
+\centering\small
+\caption{Calibration, yellow fleet, 28 test days (run-1 simulator) against the TLC report.}
+\label{tab:calib}
+\begin{tabular}{lcc}
+\toprule
+ & Empty share & Served share \\
+\midrule
+B0 stay & 0.632 & 0.775 \\
+B1 hotspot & 0.585 & 0.895 \\
+B2 balance & 0.568 & 0.921 \\
+\textbf{Reality} (TLC report, 2025--2026) & \textbf{$\approx$ 0.52} & 1 (observed trips) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+One simulated day with about 5{,}000 allocated taxis takes 6--12\,s on one CPU core (11\,s per day on Kaggle,
+including the network updates of the DQN).
+
+%=====================================================================
+\section{Problem formulation}\label{sec:problem}
+%=====================================================================
+
+\paragraph{Why the empty share only falls by serving more trips.} Let $T$ be the on-duty taxi-minutes of a day and $B$
+the busy minutes. The on-duty time $T$ is set by the fleet profile, which no policy can change. The busy time $B$ is
+the sum of the trip durations of the served clients, and the client set and the trip durations are the same for every
+policy (common random numbers). Hence
+\[
+\text{empty share} = 1 - \frac{B}{T}, \qquad B = \sum_{\text{served } i} d_i ,
+\]
+and the only way a policy lowers the empty share is to \emph{serve more clients}, or clients with longer trips. A
+repositioning drive does not by itself add empty time: it turns waiting minutes into driving minutes. It pays off only
+if it lets the fleet pick up a client that would otherwise have been lost. The empty share and the served share
+therefore move together; a policy that cuts empty time while serving fewer clients is impossible in this setting.
+The driving share (empty drives over on-duty time) is the cost side and is reported separately.
+
+\paragraph{Semi-MDP of one taxi.} Each idle taxi is an agent; all agents share one policy. A decision is taken when a
+taxi becomes idle, every 10 minutes while it stays, and on arrival after a move, so decisions are not evenly spaced.
+We model this as a semi-Markov decision process \cite{bradtke1995smdp}: the transition opened by a decision at time $t$ closes at the same
+taxi's next decision at $t'$, with
+\[
+r = -\frac{\text{empty minutes of the taxi in } [t,t')}{60},
+\qquad \Delta = \frac{t'-t}{60}\ \text{hours},
+\]
+and the discount $\gamma^{\Delta}$ with $\gamma = 0.8$ per hour. The reward is exactly the objective, in hours: driving
+empty to reposition costs the same as waiting. An extra cost on repositioning drives was planned but not evaluated;
+both runs reported here use this plain reward.
+A taxi taken off duty by the simulator is a \emph{cut}, not a terminal state: its transition bootstraps on the state it
+left in, since going off duty is not the taxi's choice and a terminal value of 0 (all rewards being negative) would
+make idling look good when the fleet shrinks.
+
+\paragraph{State.} For the taxi's zone and its 8 nearest zones (9 candidates), per candidate: expected pickups this
+hour and next hour (train-years mean), idle taxis of its colour there, waiting clients, pickups of the last
+$\sim$30 minutes (exponential decay), taxis that will free up there within 15 minutes, drive time, and whether the move
+is allowed; all counts as $\log(1+x)$. The final run adds two per-candidate features: clients \emph{lost} there in
+the last $\sim$30 minutes, and the B2 pressure (expected clients in 30 minutes plus waiting clients, per competing
+taxi). Global features: time of day (sine, cosine), weekday (one-hot), colour. That is $9\times 8 + 10 = 82$ inputs in
+run 1 and $9\times 10+10 = 100$ in the final run, plus a learned 16-dimensional embedding of the taxi's zone.
+
+\paragraph{Actions.} 9 actions: 0 = stay, $k=1..8$ = drive empty to the $k$-th nearest zone; masked actions (too far,
+or outside the green zones for a green taxi) are never chosen.
+
+\paragraph{Per-taxi reward versus fleet objective.} The reward is individual: a taxi gains by taking a client that
+another taxi would have served, which does not change the fleet's empty share. This credit-assignment gap motivates two
+of the final methods: a central planner that looks at the whole fleet (B3), and a policy search that scores a policy
+only by the fleet empty share (ES).
+
+%=====================================================================
+\section{Methods}\label{sec:methods}
+%=====================================================================
+
+All policies use the same candidates, mask and simulator.
+
+\subsection{Baselines}
+\begin{itemize}
+\item \textbf{B0 stay}: never move; a lower bound on behaviour.
+\item \textbf{B1 hotspot}: go to the allowed candidate with the most expected pickups this hour; ignores other taxis.
+\item \textbf{B2 balance}: for each candidate, score $=$ (expected clients in the next 30 minutes $+$ waiting clients)
+$/$ (idle taxis $+$ taxis freeing up within 15 minutes $+$ 1 if it is a move) $-\,0.02$ per minute of drive; a move
+must beat staying by 0.15; a Gumbel noise of scale 0.05 spreads taxis that decide together. B2 is the rule to beat.
+\end{itemize}
+
+\subsection{Shared Double DQN (run 1)}
+One Q-network for every taxi of both colours. Input: the features and the zone embedding; body: two layers of 256 ReLU
+units; dueling head $Q = V + A - \text{mean}(A)$ \cite{wang2016dueling}; masked actions get $Q=-10^9$. Training is
+Double DQN \cite{mnih2015dqn,vanhasselt2016double} with the semi-MDP target
+\[
+y = r + \gamma^{\Delta}\, Q_{\text{target}}\big(s', \arg\max_{a} Q_{\text{online}}(s',a)\big),
+\]
+Huber loss, Adam (learning rate $3\cdot 10^{-4}$), batches of 4{,}096, one gradient step per simulated minute, soft
+target update $\tau=0.005$, a replay of 2 million transitions on the GPU, and $\varepsilon$-greedy exploration from 0.5
+to 0.02 over 70\,\% of training. Every simulated day yields the transitions of all ($\sim$3{,}000--5{,}000) taxis. Run 1
+trained on 500 random train days (1.55\,h on a Kaggle GPU, 11\,s per day); every 20 days the greedy policy was run on 8
+fixed validation days of 2024, and the weights with the lowest validation empty share were kept. The trained network
+is exported to numpy for evaluation.
+
+\subsection{Final run: richer DQN, two seeds and their ensemble}
+The final DQN differs from run 1 in three ways: (i) the two new features (lost clients, B2 pressure); (ii) the
+simulator's decision groups, so that taxis deciding in the same minute see each other's moves (run 1 was greedy and had
+no tie-breaking noise, so taxis of one zone could all make the same move); (iii) two networks trained with different
+seeds (0 and 1: ``DQN s0'' and ``DQN s1'') and their \textbf{ensemble} ``DQN ens'', which averages the Q-values of the
+two networks at decision time. Each seed trains for 150 simulated days on its own Kaggle GPU notebook (the two run in
+parallel). In the end only seed 0 was trained (about 3.2\,h): the notebook of seed 1 never got a GPU on Kaggle, so
+``DQN s1'' and ``DQN ens'' are absent from the results. The settings are those of run 1 ($\gamma = 0.8$ per hour, learning rate $3\cdot 10^{-4}$, batch 4{,}096, replay of
+2 million transitions, $\varepsilon$ from 0.5 to 0.02); every 10 days the greedy policy is run on the 8 fixed
+validation days and the best checkpoint of each seed is kept. Run 1 showed that the validation curve is flat after
+about 20 days, hence the shorter training. The run-1 model is also replayed in the final simulator (``v1'', its
+missing features dropped) to separate the effect of the simulator from the effect of the new training.
+
+\subsection{B3 flow: central rebalancing planner}
+B3 (\code{taxi/flow.py}) involves no learning. Every minute in which idle taxis must decide, a dispatcher looks at the
+whole fleet of each colour at once:
+\begin{enumerate}
+\item \textbf{demand} $\mu_z$: expected clients in zone $z$ over the next $H = 12$ minutes. It is the train-years
+forecast (blended with the next hour when the horizon crosses it), scaled online by the ratio of observed to forecast
+arrivals in the last $\sim$30 minutes. The ratio is computed for the whole colour, and per zone with a shrinkage
+towards the colour ratio (prior weight 10). The clients waiting in the zone are added, plus the clients recently lost
+there (weight 1);
+\item \textbf{supply} $s_z$: idle taxis in the zone plus taxis that end a trip or a move there within $H$;
+\item \textbf{value of a taxi}: the $n$-th taxi in a zone is worth $P(\text{Poisson}(\mu_z) \ge n)$, the chance that
+the zone gets at least $n$ clients. This is close to 1 where clients outnumber taxis and close to 0 where taxis already
+outnumber them;
+\item \textbf{multi-hop value}: a taxi may also drive on to a neighbour that needs it more. A Bellman-type update
+over up to 6 hops sets the value of a zone to the best of its own value and the value of a reachable neighbour minus
+the drive cost;
+\item \textbf{allocation}: the deciding taxis are moved best-first. Each round makes the moves with the largest gain
+(value at the target minus value where the taxi is, minus 0.01 per minute of drive and 0.05 per move), within the same
+candidate set and mask as the other policies, until no move gains anything. One plan is made per minute and shared by
+the 4 decision groups.
+\end{enumerate}
+This is a greedy, approximate solution of a min-cost flow (transport) problem from surplus to deficit zones, in the
+spirit of fluid rebalancing models for mobility on demand \cite{pavone2012robotic}. It sees the whole fleet, which no
+per-taxi policy does. It runs at about the speed of B2 (7.6\,s against 9.0\,s per simulated day on one core).
+
+\paragraph{Tuning of B3.} The six settings were tuned by hand on 4 validation days of 2024 (days 73, 98, 199 and 295,
+simulator seeds 7000--7003), never on test days. None of them is among the 16 validation days used for the final
+choice. Day 73 is also one of the 8 checkpoint days of the DQN, with other seeds. Table~\ref{tab:b3tune} gives the
+result on these days.
+\begin{itemize}
+\item The settings tried gave empty shares from 0.5185 to 0.5388, all well below B2.
+\item A lower drive cost gives slightly less empty time but more driving (0.005 per minute: 0.5185 empty, 0.287
+driving). We kept 0.01 to limit the driving.
+\item The weight of lost clients and the prior weight changed almost nothing.
+\end{itemize}
+
+\begin{table}[h]
+\centering\small
+\caption{B3 flow against B2 on the 4 tuning days (validation year 2024), whole fleet.}
+\label{tab:b3tune}
+\begin{tabular}{lccc}
+\toprule
+Policy & Empty share & Served share & Driving share \\
+\midrule
+B2 balance & 0.5624 & 0.9113 & 0.1689 \\
+B3 flow & 0.5221 & 0.9597 & 0.2488 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+B3 drives more: its driving share is 8 points above B2's. This driving is already counted in the empty share, since a
+minute driving empty is an empty minute. Even so, B3 lowers the empty share by 4 points, because it serves 4.8 points
+more clients.
+
+\subsection{Evolution Strategies on the fleet objective}
+ES (\code{taxi/es.py}) avoids the per-taxi credit assignment problem altogether: it scores a whole policy by the
+fleet empty share over full simulated days and treats the simulator as a black box \cite{salimans2017es}. The policy
+is deliberately small: each idle taxi scores its 9 candidates with a linear function of the 10 per-candidate
+features, plus the B2 pressure with a weight that varies with the time of day, a move cost that varies with the time
+of day, the weekend and the colour, and a time-dependent drive-time cost; it then picks the best allowed candidate
+after a Gumbel noise whose temperature is also learned. That is 21 parameters $\theta$, initialised exactly at rule B2,
+so ES starts from the best rule.
+
+One generation draws $P/2=8$ Gaussian directions $\epsilon_i$, evaluates the antithetic pairs
+$\theta \pm \sigma\epsilon_i$ ($\sigma = 0.05$) on the same 2 random train days with the same seeds (common random
+numbers), replaces the fitnesses $-\text{empty share}$ by centred ranks, estimates the gradient
+$\hat g = \frac{1}{P\sigma}\sum_i (\text{rank}^+_i - \text{rank}^-_i)\,\epsilon_i$ and takes an Adam step (step size 0.02).
+Every 5 generations $\theta$ is run on the same 8 validation days as the DQN, and the best $\theta$ on validation is
+kept. The final run has 50 generations of 16 members (8 antithetic pairs) on 2 train days each, with a validation
+every 5 generations: $50\times16\times2 + 11\times 8 = 1{,}688$ simulated days on the 4 CPU cores of a Kaggle
+notebook (about 70 minutes, 78\,s per generation).
+
+\subsection{B3 ES: Evolution Strategies on the parameters of the planner}
+The same ES loop can tune any policy that has a few numeric settings. ``B3 ES'' applies it to the five settings of B3
+flow: horizon, drive cost, move cost, weight of lost clients and prior weight. They are searched in log scale and
+start at the hand-tuned values of B3, so B3 ES starts from B3. The run has 30 generations of 8 members on 4 train days
+each, with a validation every 5 generations on the same 8 checkpoint days (about 54 minutes on 4 CPU cores,
+100--128\,s per generation). Fitness is again the fleet empty share alone.
+
+\subsection{Computing: Kaggle notebooks}\label{sec:kaggle}
+All training and the final evaluation ran on Kaggle, not on a local machine. The workflow has three parts.
+\begin{itemize}
+\item \textbf{Data.} The four compact tables (Section~\ref{sec:data}) are uploaded once as a private Kaggle dataset
+(\code{taxi\_fleet\_data.zip}, built by \code{kaggle/build.py}). The raw Parquet files stay local.
+\item \textbf{Code.} \code{kaggle/build.py} writes five notebooks, each carrying the current \code{taxi/} package as a
+compressed text inside its first cell; the cell unpacks it, finds the dataset and sets the paths. A change in the code
+therefore needs a rebuilt notebook, not a new dataset, and every result comes from a known version of the code.
+\item \textbf{Runs.} Four notebooks run in parallel: \code{01\_dqn\_seed0} and \code{02\_dqn\_seed1} (DQN, GPU),
+\code{03\_es} (ES, CPU) and \code{05\_es\_flow} (B3 ES, CPU). The final notebook \code{04\_final} (CPU) takes their
+outputs as inputs and runs validation, the choice of the policy, the test and the sensitivity analysis in one go, then
+zips every CSV.
+\end{itemize}
+The simulator runs on CPU: each notebook simulates days in 4 worker processes, one per core. The DQN network and its
+replay buffer sit on the GPU (T4 or P100). One practical point mattered: each worker process must use a single
+numerical-library thread (\code{OMP\_NUM\_THREADS=1}); otherwise the 4 processes compete for the 4 cores and one
+validation of the DQN (8 days) took about 10 minutes, while with one thread per process the final notebook
+simulates about one policy-day every 3.5 seconds. Wall-clock times of the final run: DQN seed 0 about
+3.2\,h (150 days and 15 validations), ES 70 minutes, B3 ES 54 minutes, final notebook about 50 minutes. The notebook
+of seed 1 never received a GPU (Kaggle queue), which is why the DQN ensemble is missing from the results.
+
+%=====================================================================
+\section{Evaluation protocol}\label{sec:eval}
+%=====================================================================
+
+\begin{itemize}
+\item \textbf{Days.} 28 test days (2025--2026), one drawn in each of 28 equal blocks of the split; 16 validation days
+of 2024 the same way. Each is a full day after the warm-up.
+\item \textbf{Choice of the final policy (final run).} Every rule and every learned policy (v1, DQN s0, DQN s1,
+DQN ens, ES, B3 ES) is run on the 16 validation days. Among B3 flow and the learned policies, the one with the lowest
+validation empty share is the ``chosen'' policy, so the chosen policy can be B3. Only then are the 28 test days run,
+once, for all policies.
+\item \textbf{Same clients.} Day $k$ uses seed $5000+k$ for every policy; with the separate demand generator, all
+policies meet exactly the same clients. Differences come from the decisions only.
+\item \textbf{Measures.} For yellow, green and the whole fleet: empty share, driving share, served share, mean wait
+(minutes from arrival to pickup), moves per taxi-hour; empty and served share by hour.
+\item \textbf{Paired statistics} (\code{taxi.evaluate}). The unit is the day. For a policy $p$ and the reference
+$q=$ B2, $\delta_d = e_p(d) - e_q(d)$ is the difference of empty share on day $d$. We report the mean $\bar\delta$, the
+sd of $\delta_d$ over days, a 95\,\% bootstrap interval over days (10{,}000 resamples) \cite{efron1993bootstrap}, the
+number of days where $p$ is better and a two-sided sign test. The interval covers the choice of days within the test
+years, not a change of year.
+\item \textbf{Seed noise (measured once, run 1).} Each run-1 test day was also simulated with a second seed
+($9000+k$). The noise of one simulated day, $\text{sd}(\delta^A_d - \delta^B_d)/\sqrt 2$, is 0.0012 (0.12\pp) for
+DQN $-$ B2, a tenth of the measured gain: a day-to-day difference much larger than this is not simulator randomness.
+The run-1 day differences of Table~\ref{tab:noise1} are means over the two seeds; the final run uses one seed per
+day.
+\item \textbf{Test used once.} Nothing is chosen on the test days; models are chosen on validation only.
+\end{itemize}
+
+%=====================================================================
+\section{Results}\label{sec:results}
+%=====================================================================
+
+\subsection{Run 1: DQN against the rules}
+
+\begin{table}[h]
+\centering\small
+\caption{Run 1, 28 test days (2025--2026), whole fleet (yellow + green). Empty share = on-duty time without a client;
+driving = empty driving (to a client or repositioning) over on-duty time.}
+\label{tab:run1}
+\begin{tabular}{lccccc}
+\toprule
+Policy & Empty share & Served share & Driving share & Wait (min) & Moves / taxi-hour \\
+\midrule
+B0 stay & 0.637 & 0.768 & 0.083 & 7.15 & 0.00 \\
+B1 hotspot & 0.589 & 0.889 & 0.194 & 5.54 & 0.59 \\
+B2 balance & 0.573 & 0.915 & 0.173 & 4.27 & 0.62 \\
+\textbf{DQN} & \textbf{0.557} & \textbf{0.940} & 0.285 & \textbf{4.16} & 1.52 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{policies.png}
+\caption{Test days, whole fleet. Left and middle: empty and served share per policy. Right: paired difference of empty
+share with rule B2 (mean over 28 days, 95\,\% bootstrap interval).}
+\label{fig:policies}
+\end{figure}
+
+Table~\ref{tab:run1} and Figure~\ref{fig:policies} give the run-1 test results. Each step of sophistication lowers
+the empty share and raises the served share, as Section~\ref{sec:problem} predicts: B0 63.7\,\%, B1 58.9\,\%, B2
+57.3\,\%, DQN 55.7\,\%. The DQN serves 94.0\,\% of clients against 91.5\,\% for B2, with a slightly shorter wait. By
+colour, the DQN lowers the empty share of yellow taxis from 0.568 to 0.552 and of green taxis from 0.877 to 0.857 (green
+served share 0.377 $\to$ 0.453). The validation year gives the same ranking (whole fleet: B0 0.675, B1 0.617, B2 0.602,
+DQN 0.588; served 0.739, 0.887, 0.912, 0.933).
+
+\begin{table}[h]
+\centering\small
+\caption{Run 1, paired differences of empty share on the 28 test days (negative = first policy better), in
+percentage points. Day sd: spread of the daily difference; seed sd: noise of one simulated day.}
+\label{tab:noise1}
+\begin{tabular}{llcccccc}
+\toprule
+Policy & Reference & Mean & 95\,\% CI & Day sd & Seed sd & Days better & Sign test $p$ \\
+\midrule
+DQN & B2 balance & $-1.55$ & $[-1.85, -1.28]$ & 0.79 & 0.12 & 28/28 & $7\cdot 10^{-9}$ \\
+DQN & B1 hotspot & $-3.25$ & $[-3.52, -2.99]$ & 0.72 & 0.14 & 28/28 & $7\cdot 10^{-9}$ \\
+DQN & B0 stay & $-7.96$ & $[-9.19, -6.81]$ & 3.31 & 0.27 & 28/28 & $7\cdot 10^{-9}$ \\
+B2 balance & B1 hotspot & $-1.70$ & $[-2.03, -1.35]$ & 0.92 & 0.15 & 27/28 & $2\cdot 10^{-7}$ \\
+B2 balance & B0 stay & $-6.40$ & $[-7.44, -5.42]$ & 2.71 & 0.22 & 28/28 & $7\cdot 10^{-9}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Is the gain real?} Table~\ref{tab:noise1} answers within the simulator: the DQN beats B2 on every one of
+the 28 test days, the interval excludes zero by a wide margin, and the noise of one simulated day (0.12\pp) is a
+tenth of the gain. The gain is small in absolute terms (1.6 points of on-duty time, about 3\,\% of the empty time), but
+on a fleet of about 3{,}000 taxis on duty it is of the order of 1{,}100 taxi-hours a day.
+
+\paragraph{When does it help?} Figure~\ref{fig:hour} shows that the DQN and B2 are equal from 5:00 to 9:00, when
+both serve 93--97\,\% of clients. The gain comes from the evening and the night:
+$-2.4$ to $-5.8$\pp{} between 18:00 and 23:00 and $-2$ to $-4$\pp{} between 0:00 and 2:00, the hours when B2 loses the
+most clients (B2 serves 80\,\% of clients at 23:00, the DQN 90\,\%).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\linewidth]{empty_by_hour.png}
+\caption{Empty share of the whole fleet by hour of the day, test days. Served shares slightly above 1 at night come
+from clients who arrived in the previous hour.}
+\label{fig:hour}
+\end{figure}
+
+\paragraph{The cost.} The DQN moves 2.4 times as often as B2 (1.52 against 0.62 moves per taxi-hour) and drives empty
+28.5\,\% of on-duty time against 17.3\,\%. Since driving is not counted separately in the objective, the DQN is free to
+cruise; in reality this costs fuel, emissions and congestion, which the objective does not price.
+
+\paragraph{Learning curve.} Figure~\ref{fig:learning} shows that the validation empty share reaches 0.550 after 19
+training days and then stays between 0.543 and 0.551: the best checkpoint (0.543) is at day 119, and the 380 further
+days bring nothing measurable. Most of what the network learns is learned in the first 20 days; the final run
+therefore trains each seed for 150 days.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.75\linewidth]{learning.png}
+\caption{Learning curves. Coloured: greedy policy on 8 fixed validation days of 2024, the circle marks the kept
+model; grey: empty share of the training days (moving mean, with exploration), drawn when there is a single curve.
+Left: final-run DQN (seed 0, 150 days). Right: ES on the linear rule (from B2) and B3 ES (from the hand-tuned B3).}
+\label{fig:learning}
+\end{figure}
+
+\subsection{Validation stage: ES learning}
+
+All numbers in this subsection are on the 8 checkpoint validation days of 2024, with the same days and seeds as the
+DQN checkpoints, so they can be compared with the DQN learning curve.
+
+\begin{table}[h]
+\centering\small
+\caption{ES learning on the 8 checkpoint validation days (2024), whole fleet. Generation 0 is the starting policy:
+rule B2 for ES, hand-tuned B3 flow for B3 ES. The DQN line is the best run-1 checkpoint.}
+\label{tab:es}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{2}{c}{Generation 0} & \multicolumn{2}{c}{Best (last) generation} & & \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Run & Empty & Served & Empty & Served & Generations & Time \\
+\midrule
+ES (21 parameters, from B2) & 0.5622 & 0.9116 & 0.5493 & 0.9354 & 50 & 70 min \\
+B3 ES (5 parameters, from B3) & 0.5231 & 0.9611 & 0.5138 & 0.9678 & 30 & 54 min \\
+\midrule
+Run-1 DQN, best checkpoint & \multicolumn{2}{c}{--} & 0.5429 & -- & 500 days & 1.55\,h \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{ES.} Starting from B2 (0.5622), the validation empty share falls at every checkpoint:
+0.5552 at generation 5, then 0.5547 (15), 0.5525 (25), 0.5514 (35), 0.5508 (45) and 0.5493 at generation 50, while the
+served share rises from 0.912 to 0.935. That is 1.3 points below B2, but ES ends 0.6 points above the run-1 DQN on the
+same days (0.5429). The curve is still going down at the end, so ES has not converged and more generations would likely
+help.
+
+\paragraph{B3 ES.} Starting from the hand-tuned B3 (0.5231), B3 ES reaches 0.5149 by generation 15 and 0.5138 at
+generation 30, a further 0.9 point. It was still slightly decreasing at the end. ES moves the settings towards more and
+cheaper moves:
+
+\begin{center}\small
+\begin{tabular}{lcc}
+\toprule
+Setting & Hand-tuned B3 & B3 ES, generation 30 \\
+\midrule
+Horizon (min) & 12 & 8.96 \\
+Drive cost (per min) & 0.01 & 0.0030 \\
+Move cost & 0.05 & 0.0279 \\
+Weight of lost clients & 1 & 1.058 \\
+Prior weight & 10 & 10.85 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The drive cost falls to a third and the move cost to about half, and the horizon gets shorter, so B3 ES moves more
+than B3. We therefore expect a higher driving share for B3 ES in the test table. The weight of lost clients and the
+prior weight barely move, as in the hand tuning.
+
+\paragraph{Caution.} Each of these ``best'' values is the minimum over 7 to 11 checkpoints (25 for the DQN), measured
+on the very days used to pick the checkpoint. It is therefore slightly optimistic, and the gaps in
+Table~\ref{tab:es} are not a final comparison. The final notebook re-evaluates every policy on 16 other validation
+days (Table~\ref{tab:final}, column Val), chooses there, and then runs the test days once.
+
+\subsection{Final run}
+
+\begin{table}[h]
+\centering\small
+\caption{Final run, whole fleet, final simulator (decision groups). Val: empty share on the 16 validation days
+(used to choose the policy). Test: 28 test days, with the paired difference with B2 in percentage points, its 95\,\%
+bootstrap CI and the days better than B2. Driving: share of on-duty time spent driving empty. Every test difference
+has a sign-test $p<10^{-8}$.}
+\label{tab:final}
+\begin{tabular}{lccccccc}
+\toprule
+ & Val & \multicolumn{6}{c}{Test} \\
+\cmidrule(lr){2-2}\cmidrule(lr){3-8}
+Policy & Empty & Empty & Served & Driving & $-$ B2 (pp) & 95\,\% CI & Days \\
+\midrule
+B0 stay & 0.6752 & 0.6371 & 0.768 & 0.083 & $+6.46$ & $[+5.53, +7.47]$ & 0/28 \\
+B1 hotspot & 0.6169 & 0.5893 & 0.890 & 0.194 & $+1.70$ & $[+1.38, +2.00]$ & 1/28 \\
+B2 balance & 0.6019 & 0.5726 & 0.914 & 0.160 & 0 & -- & -- \\
+B3 flow & 0.5665 & 0.5362 & 0.962 & 0.232 & $-3.64$ & $[-3.89, -3.37]$ & 28/28 \\
+\textbf{B3 ES} & \textbf{0.5565} & \textbf{0.5263} & \textbf{0.970} & 0.278 & $\mathbf{-4.63}$ & $[-5.01, -4.24]$ & 28/28 \\
+ES & 0.5935 & 0.5613 & 0.935 & 0.351 & $-1.12$ & $[-1.35, -0.93]$ & 28/28 \\
+v1 (run-1 DQN) & 0.5868 & 0.5564 & 0.940 & 0.223 & $-1.61$ & $[-1.88, -1.34]$ & 28/28 \\
+DQN s0 & 0.5866 & 0.5575 & 0.940 & 0.256 & $-1.50$ & $[-1.80, -1.23]$ & 28/28 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Chosen on validation: \textbf{B3 ES} (\code{chosen.txt}).
+
+\paragraph{Ranking.} The validation ranking (16 days of 2024) and the test ranking (28 days of 2025--26) are the same
+from top to bottom, except for v1 and DQN s0, which are tied on both (0.02\pp{} apart). B3 ES is first, then B3 flow,
+then the three per-taxi learned policies (v1, DQN s0, ES), then the rules B2, B1, B0. On test, B3 ES is better than B2 on
+every one of the 28 days ($-4.63$\pp{}), and better than the hand-tuned B3 on every day as well: paired difference
+$-0.99$\pp{}, 95\,\% CI $[-1.19,-0.80]$, 28 of 28 days. The gain of ES over hand tuning, measured on the 8 checkpoint
+days (0.9 point), therefore carries over to unseen years.
+
+\paragraph{Seeing the whole fleet matters more than learning.} The two planners, which see every idle taxi, every
+waiting client and every taxi already on its way, beat every per-taxi policy by 2 to 3.5 points, although B3 flow has no
+learned parameter at all. The per-taxi policies (DQN, ES on a linear score) learn where a single taxi should go, but
+they cannot see that ten other taxis are heading to the same zone; B3 solves that assignment jointly. Learning then
+helps most when it tunes the planner (B3 ES) rather than replaces it.
+
+\paragraph{The final-run DQN.} The new features (clients lost nearby, B2 pressure) did not help: DQN s0 (150 days)
+ends at the level of the run-1 network played in the same simulator ($-1.50$ against $-1.61$\pp{}). Only one seed was
+trained: the second GPU notebook stayed queued on Kaggle, so the ensemble of two seeds could not be evaluated. With a
+gap of 3 points to B3 ES, an ensemble of two networks of this level would not change the ranking.
+
+\paragraph{ES on the linear rule} moves away from B2 at every generation (Figure~\ref{fig:learning}) and beats B2 on
+all 28 test days, but by only 1.1 points, and it drives the most of all policies (35\,\% of on-duty time, 1.76 moves per
+taxi-hour). Its 21 parameters start from B2 and 50 generations were not enough to converge.
+
+\paragraph{When and at what cost.} B3 ES gains on B2 at every hour of the test days, from 1 point at 4--5\,h to 6--7
+points from 16\,h to 21\,h and 8--9 points at 22--23\,h, when demand is high and the fleet thins out
+(Figure~\ref{fig:hour}). The price is driving: 27.8\,\% of on-duty time is empty driving against 16.0\,\% for B2 and
+23.2\,\% for the hand-tuned B3 (1.15 moves per taxi-hour against 0.53). ES lowered the drive and move costs of the
+planner, as expected: since the objective does not price driving, it buys one more point of empty share with more
+moves. The mean wait of a served client stays at about 4.3 minutes for both planners and B2.
+
+%=====================================================================
+\section{Sensitivity analysis}\label{sec:sens}
+%=====================================================================
+
+The simulator rests on constants that are assumptions (Section~\ref{sec:sim}). \code{taxi.sensitivity} runs B0, B2,
+B3 flow and the chosen policy, \emph{without retraining}, in simulators where one assumption is changed, on 12 test
+days with the same days and seeds for every policy and setting. The question is not whether the empty share changes
+(it does, directly), but whether the advantage over B2 survives.
+
+\begin{table}[h]
+\centering\small
+\caption{Sensitivity, 12 test days. Empty share of each policy, and paired difference with B2 (pp, 95\,\% CI over
+the days) of B3 flow and of the chosen policy, B3 ES.}
+\label{tab:sens}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+Setting & B0 & B2 & B3 & B3 ES & B3 $-$ B2 & B3 ES $-$ B2 \\
+\midrule
+base & 0.638 & 0.578 & 0.543 & 0.534 & $-3.51$ $[-3.9, -3.1]$ & $-4.45$ $[-4.9, -4.0]$ \\
+fleet $\times 0.8$ & 0.586 & 0.503 & 0.459 & 0.452 & $-4.46$ $[-5.2, -3.8]$ & $-5.18$ $[-5.8, -4.5]$ \\
+fleet $\times 1.2$ & 0.681 & 0.640 & 0.611 & 0.603 & $-2.85$ $[-3.2, -2.5]$ & $-3.69$ $[-4.1, -3.3]$ \\
+demand $\times 0.8$ & 0.692 & 0.653 & 0.625 & 0.617 & $-2.78$ $[-3.1, -2.5]$ & $-3.61$ $[-4.0, -3.2]$ \\
+demand $\times 1.2$ & 0.597 & 0.517 & 0.473 & 0.465 & $-4.47$ $[-5.1, -3.8]$ & $-5.20$ $[-5.8, -4.6]$ \\
+SHAPE\_MIX 0 (flat fleet) & 0.699 & 0.617 & 0.567 & 0.561 & $-5.03$ $[-6.1, -4.0]$ & $-5.69$ $[-6.7, -4.7]$ \\
+SHAPE\_MIX 1 (fleet = occupied) & 0.613 & 0.574 & 0.543 & 0.533 & $-3.10$ $[-3.4, -2.8]$ & $-4.12$ $[-4.6, -3.7]$ \\
+PATIENCE 5 min & 0.641 & 0.581 & 0.546 & 0.537 & $-3.46$ $[-3.9, -3.1]$ & $-4.38$ $[-4.9, -3.9]$ \\
+PATIENCE 20 min & 0.635 & 0.576 & 0.540 & 0.531 & $-3.55$ $[-4.0, -3.2]$ & $-4.47$ $[-4.9, -4.0]$ \\
+MATCH\_RADIUS 5 min & 0.705 & 0.579 & 0.547 & 0.539 & $-3.19$ $[-3.6, -2.8]$ & $-4.03$ $[-4.6, -3.5]$ \\
+MATCH\_RADIUS 15 min & 0.626 & 0.576 & 0.541 & 0.533 & $-3.46$ $[-3.9, -3.0]$ & $-4.31$ $[-4.8, -3.9]$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.8\linewidth]{sensitivity.png}
+\caption{Empty share minus B2 of each policy under each simulator setting (95\,\% bootstrap interval over 12 test
+days).}
+\label{fig:sens}
+\end{figure}
+
+\paragraph{Reading.} The advantage of both planners over B2 has the same sign, and an interval far from zero, in every
+setting; B3 ES is better than B2 on all 12 days of every setting, and better than the hand-tuned B3 on all
+$11 \times 12 = 132$ (setting, day) pairs, by 0.7 to 1.0 point on average. As expected, the gain grows when
+positioning matters more: with 20\,\% fewer taxis or 20\,\% more demand it rises from $-4.45$ to about $-5.2$\pp{}, and
+with a flat fleet profile (more taxis waiting at night) to $-5.7$\pp{}. It shrinks, without vanishing, when taxis are
+abundant (fleet $\times 1.2$, demand $\times 0.8$: about $-3.6$\pp{}) or when the hourly fleet profile follows the
+occupied taxis exactly (\code{SHAPE\_MIX} 1, fewer taxis waiting at night). Client patience barely matters, and a shorter matching radius hurts B0 a lot
+($+12.6$\pp{} against B2) but the planners hardly at all, since they bring taxis to the clients instead of waiting for
+clients to come within reach. The parameters learned by ES were never trained on these settings, so the ranking is a
+property of the method, not of one tuning of the simulator.
+
+%=====================================================================
+\section{Limitations}\label{sec:limits}
+%=====================================================================
+
+\begin{enumerate}
+\item \textbf{Simulated, not real.} Every number is a simulator number. With the simple rules the simulator is about 5
+points more pessimistic than the TLC report, a gap of the size of the gains. Ranks between policies are more reliable
+than absolute savings.
+\item \textbf{Demand is observed pickups only.} Clients who found no taxi or took another mode are not in the data; a
+policy cannot create demand the data does not show, and the realised pickups already reflect where real taxis were.
+\item \textbf{Fleet profile.} The hourly profile mixes a demand-driven curve and a flat line with \code{SHAPE\_MIX}
+$=0.5$, an untested assumption until Section~\ref{sec:sens}; the number of taxis waiting at night, hence the night
+empty share, depends on it.
+\item \textbf{Durations and travel times.} Mean durations per zone pair and hour with lognormal noise; empty drives use
+loaded-trip times; no day-specific traffic.
+\item \textbf{Individual reward.} The DQN rewards each taxi for its own empty time, not the fleet's (addressed by ES and
+B3, not by the DQN).
+\item \textbf{Driving is free in the objective.} Empty drives are counted as empty time like waiting, so the objective
+does not penalise cruising; run~1 drives much more than B2.
+\item \textbf{Untuned settings.} Simulator constants, B2 settings and the DQN and ES hyper-parameters are first
+choices; only checkpoints are chosen on validation. B3 was tuned by hand on only 4 validation days, then by ES (30 generations, still slowly improving); ES on the
+linear rule had not converged after 50 generations.
+\item \textbf{Statistical scope.} The bootstrap interval covers the choice of test days within 2025--2026, not another
+year, city or fleet composition; the validation table of the notebook may share days with the 8 model-choice days.
+\item \textbf{Compliance.} A real driver may ignore a suggestion; the simulator assumes every taxi follows the policy.
+\end{enumerate}
+
+%=====================================================================
+\section{Conclusion}\label{sec:conclusion}
+%=====================================================================
+
+We built, from 199 million public trip records and the TLC industry report, a simulator of the New York yellow and
+green fleets at real scale, in which a simple supply--demand rule already comes within about 5 points of the real
+empty share. Because on-duty time is fixed and every policy meets the same clients, the empty share can only fall by
+serving more clients, which aligns the objective and the co-metric. In run 1 a Double DQN shared by every taxi cut the
+fleet empty share by 1.55 points against the best rule (95\,\% CI $[-1.85,-1.28]$, better on all 28 test days) and
+served 2.5 points more clients, mostly in the evening and at night, at the price of 2.4 times more empty driving.
+In the final run the best policy, chosen on validation and confirmed once on 28 test days, is B3 ES: a centralised
+min-cost rebalancing planner that sees the whole fleet and every waiting client, whose five settings are learned by
+Evolution Strategies directly on the fleet empty share. It lowers the empty share from 57.3\,\% (B2) to 52.6\,\%,
+$-4.63$\pp{} (95\,\% CI $[-5.01,-4.24]$, 28 of 28 days), and serves 97.0\,\% of clients instead of 91.4\,\%. That is
+three times the gain of the DQN, one point better than the same planner tuned by hand (28 of 28 days), and the
+advantage keeps its sign in every one of the ten changed simulator settings. The lesson is that, for this problem,
+coordination (not sending two taxis for one client) is worth more than a finer per-taxi model, and learning is most
+useful when it tunes a sound structure rather than replaces it. The cost is more empty driving: 27.8\,\% of on-duty time
+against 16.0\,\% for B2.
+
+The main open questions are the gap between simulator and reality, the cost of empty driving, which the objective does
+not price, and whether the gains would hold when drivers can refuse a suggestion.
+
+\paragraph{Reproducibility.} Run the modules \code{taxi.download} and \code{taxi.prepare}
+(\code{python -m}), the script \code{kaggle/build.py} (data zip and notebooks), then the Kaggle notebooks in
+\code{kaggle/}: 01 and 02 (DQN seeds, GPU), 03 (ES), 05 (B3 ES), all in parallel, then 04 (validation, test and
+sensitivity, with the outputs of the others as inputs). The figures of this report are drawn by
+\code{python -m taxi.report} with the option \code{--out report/figures}.
+
+\begin{thebibliography}{9}
+\bibitem{mnih2015dqn} V.~Mnih et al. Human-level control through deep reinforcement learning. \emph{Nature} 518:529--533, 2015.
+\bibitem{vanhasselt2016double} H.~van Hasselt, A.~Guez, D.~Silver. Deep reinforcement learning with double Q-learning. \emph{AAAI}, 2016.
+\bibitem{wang2016dueling} Z.~Wang et al. Dueling network architectures for deep reinforcement learning. \emph{ICML}, 2016.
+\bibitem{salimans2017es} T.~Salimans, J.~Ho, X.~Chen, S.~Sidor, I.~Sutskever. Evolution strategies as a scalable alternative to reinforcement learning. arXiv:1703.03864, 2017.
+\bibitem{pavone2012robotic} M.~Pavone, S.~L.~Smith, E.~Frazzoli, D.~Rus. Robotic load balancing for mobility-on-demand systems. \emph{International Journal of Robotics Research} 31(7):839--854, 2012.
+\bibitem{bradtke1995smdp} S.~J.~Bradtke, M.~O.~Duff. Reinforcement learning methods for continuous-time Markov decision problems. \emph{NIPS}, 1995.
+\bibitem{lin2018fleet} K.~Lin, R.~Zhao, Z.~Xu, J.~Zhou. Efficient large-scale fleet management via multi-agent deep reinforcement learning. \emph{KDD}, 2018.
+\bibitem{efron1993bootstrap} B.~Efron, R.~J.~Tibshirani. \emph{An Introduction to the Bootstrap}. Chapman \& Hall, 1993.
+\bibitem{tlc} NYC Taxi and Limousine Commission. TLC trip record data and monthly industry reports. \url{https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page}.
+\end{thebibliography}
+
+\end{document}

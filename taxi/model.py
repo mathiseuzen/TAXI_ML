@@ -10,7 +10,7 @@ Torch is needed to train (taxi.train). The trained weights are exported to .npz 
 import numpy as np
 
 from .config import N_ZONES
-from .policies import N_CAND, N_FEAT, features
+from .policies import N_CAND, N_FEAT, N_PER, N_PER_V1, features
 
 EMB, HID = 16, 256
 
@@ -41,14 +41,22 @@ def export(net, path):
 
 
 class NumpyPolicy:
-    """Greedy policy from exported weights, no torch needed."""
+    """Greedy policy from exported weights, no torch needed. Several paths (a list, or names joined by '+') = an
+    ensemble: the Q-values of the networks are averaged."""
 
     def __init__(self, path):
-        w = dict(np.load(path))
-        self.w = w
+        paths = path if isinstance(path, (list, tuple)) else str(path).split("+")
+        self.ws = [dict(np.load(p)) for p in paths]
 
     def q(self, x, z, mask):
-        w = self.w
+        return np.mean([self._q(w, x, z, mask) for w in self.ws], 0)
+
+    @staticmethod
+    def _q(w, x, z, mask):
+        if w["body.0.weight"].shape[1] != x.shape[1] + w["emb.weight"].shape[1]:  # run-1 model: fewer features
+            n = x.shape[0]
+            x = np.concatenate([x[:, :N_CAND * N_PER].reshape(n, N_CAND, N_PER)[:, :, :N_PER_V1].reshape(n, -1),
+                                x[:, N_CAND * N_PER:]], 1)
         h = np.concatenate([x, w["emb.weight"][z]], 1)
         h = np.maximum(h @ w["body.0.weight"].T + w["body.0.bias"], 0)
         h = np.maximum(h @ w["body.2.weight"].T + w["body.2.bias"], 0)
@@ -73,8 +81,10 @@ def _self_check():
         p = os.path.join(d, "w.npz")
         export(net, p)
         qn = NumpyPolicy(p).q(x.numpy(), z.numpy(), mask.numpy())
+        q2 = NumpyPolicy(f"{p}+{p}").q(x.numpy(), z.numpy(), mask.numpy())  # ensemble of one net twice = the net
     qt = net(x, z, mask).detach().numpy()
     assert np.allclose(qn, qt, atol=1e-4), np.abs(qn - qt).max()
+    assert np.allclose(q2, qn)
     print("numpy and torch agree")
 
 

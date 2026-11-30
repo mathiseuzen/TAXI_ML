@@ -174,8 +174,14 @@ class App:
 
 
 def load_policies(model):
-    pol = dict(BASELINES)
-    path = Path(model) if model else OUT / "dqn_best.npz"
+    from .config import ROOT
+    from .es import ESPolicy
+    from .flow import flow
+    b3es = ROOT / "models" / "b3_es.npz"  # the final policy (chosen on validation), shown first
+    pol = {"B3 ES": ESPolicy(b3es)} if b3es.exists() else {}
+    pol.update(BASELINES, **{"B3 flow": flow})
+    path = Path(model) if model else next((p for p in (OUT / "dqn_best.npz", ROOT / "models" / "dqn_v1.npz") if p.exists()),
+                                          OUT / "dqn_best.npz")
     if path.exists():
         pol["DQN"] = NumpyPolicy(path)
     elif model:
@@ -207,7 +213,7 @@ def selftest(city, policies):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--split", default="test", choices=["train", "val", "test"])
-    ap.add_argument("--model", help="exported DQN weights (.npz); default outputs/dqn_best.npz if it exists")
+    ap.add_argument("--model", help="exported DQN weights (.npz); default outputs/dqn_best.npz, else models/dqn_v1.npz")
     ap.add_argument("--selftest", action="store_true", help="headless check, saves outputs/viz_selftest.png")
     a = ap.parse_args()
     policies = load_policies(a.model)

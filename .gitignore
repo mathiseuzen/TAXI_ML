@@ -5,11 +5,12 @@ __pycache__/
 venv/
 .ipynb_checkpoints/
 
-# Data (large, re-downloadable via scripts/download_data.py)
+# Data (large, re-downloadable with python -m taxi.download)
 data/
 *.csv
 *.parquet
 *.zip
+!report/**/*.csv
 
 # Models
 *.pkl
@@ -22,6 +23,16 @@ data/
 .DS_Store
 Thumbs.db
 
-# Outputs of training, evaluation and the map (models, CSV, figures), and the Kaggle zip
+# Outputs of training, evaluation and the map, and the Kaggle zip
 outputs/
 dist/
+
+# LaTeX build artefacts (report/figures/*.png stay versioned)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+
+# Office lock files
+~$*

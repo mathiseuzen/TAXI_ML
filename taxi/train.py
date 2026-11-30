@@ -6,17 +6,20 @@ Usage: python -m taxi.train --days 500            (Kaggle GPU: roughly 10-20 s p
 Writes to TAXI_OUT: dqn_best.npz (numpy weights, used by evaluate and the map), dqn_last.pt, train_log.csv.
 
 Each decision of a taxi starts a transition that ends at its next decision (semi-Markov): reward = minus the empty
-hours of that taxi in between, discount = gamma ** (hours elapsed). A taxi that goes off duty is cut, not ended
+hours of that taxi in between (+ --move-penalty x its hours of repositioning drive), discount = gamma ** (hours elapsed). A taxi that goes off duty is cut, not ended
 (its last transition bootstraps on the value of the state it left in).
 """
 import argparse
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
 
 from .config import OUT
-from .model import NumpyPolicy, build_net, export
+from .evaluate import _init, _run, spread
+from .model import build_net, export
 from .policies import N_CAND, N_FEAT, features
 from .sim import City, FleetSim
 
@@ -61,20 +64,21 @@ class Replay:
 class Agent:
     """Epsilon-greedy policy that also records the transitions of every taxi."""
 
-    def __init__(self, net, replay, device):
+    def __init__(self, net, replay, device, move_penalty=0.0):
         self.net, self.replay, self.device, self.eps = net, replay, device, 1.0
+        self.move_penalty = move_penalty
 
     def begin(self, sim):
         n = sim.n
         self.pend = np.zeros(n, bool)
         self.px, self.pz = np.zeros((n, N_FEAT), "float32"), np.zeros(n, int)
-        self.pa, self.pt, self.pe = np.zeros(n, int), np.zeros(n), np.zeros(n)
+        self.pa, self.pt, self.pe, self.pm = np.zeros(n, int), np.zeros(n), np.zeros(n), np.zeros(n)
 
     def _close(self, sim, idx, x2, z2, m2, done):
         p = self.pend[idx]
         i = idx[p]
         if i.size:
-            r = -(sim.empty_min[i] - self.pe[i]) / 60
+            r = -(sim.empty_min[i] - self.pe[i] + self.move_penalty * (sim.move_min[i] - self.pm[i])) / 60
             dt = (sim.t - self.pt[i]) / 60
             self.replay.add(self.px[i], self.pz[i], self.pa[i], r, x2[p], z2[p], m2[p], dt, np.full(i.size, float(done)))
         self.pend[idx] = False
@@ -98,25 +102,17 @@ class Agent:
             g = np.where(mask[rnd], sim.rng.random((rnd.sum(), N_CAND)), -1)
             a[rnd] = g.argmax(1)
         self.pend[idx], self.px[idx], self.pz[idx], self.pa[idx] = True, x, z, a
-        self.pt[idx], self.pe[idx] = sim.t, sim.empty_min[idx]
+        self.pt[idx], self.pe[idx], self.pm[idx] = sim.t, sim.empty_min[idx], sim.move_min[idx]
         return a
 
 
-def evaluate(city, policy, days, seed=1000):
-    """Fleet empty share and served share over the given days (both colours, weighted by taxi-hours)."""
-    busy = empty = arrived = served = 0
-    for k, di in enumerate(days):
-        r = FleetSim(city, di, policy, seed=seed + k).run()
-        busy, empty = busy + r.busy.sum(), empty + r.empty.sum()
-        arrived, served = arrived + r.arrived.sum(), served + r.served.sum()
-    return empty / (busy + empty), served / max(arrived, 1)
-
-
-def spread(n_dates, k, seed):
-    """k day indices spread over the period (one per block, random inside the block)."""
-    rng = np.random.default_rng(seed)
-    edges = np.linspace(0, n_dates, k + 1).astype(int)
-    return [int(rng.integers(a, max(a + 1, b))) for a, b in zip(edges[:-1], edges[1:])]
+def evaluate(pool, path, days, seed=1000):
+    """Fleet empty share and served share of the model file over the given validation days (both colours, weighted
+    by taxi-hours), one day per worker of `pool`."""
+    jobs = [("model", str(path), di, seed + k, 1.0, 1.0) for k, di in enumerate(days)]
+    rs = [r for _, _, r in pool.map(_run, jobs)]
+    busy, empty = sum(r.busy.sum() for r in rs), sum(r.empty.sum() for r in rs)
+    return empty / (busy + empty), sum(r.served.sum() for r in rs) / max(sum(r.arrived.sum() for r in rs), 1)
 
 
 def main(argv=None):
@@ -131,6 +127,9 @@ def main(argv=None):
     ap.add_argument("--buffer", type=int, default=2_000_000)
     ap.add_argument("--eps", type=float, nargs=2, default=(0.5, 0.02), help="random-action rate, start and end")
     ap.add_argument("--tau", type=float, default=0.005, help="soft update of the target network")
+    ap.add_argument("--move-penalty", type=float, default=0.0,
+                    help="extra weight of a minute of repositioning drive in the reward (run 2 tried 0.5)")
+    ap.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), help="processes for the validation days")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
 
@@ -139,14 +138,15 @@ def main(argv=None):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     OUT.mkdir(parents=True, exist_ok=True)
     print(f"device {device}; loading cities ...", flush=True)
-    train, val = City("train"), City("val")
-    val_days = spread(len(val.dates), a.val_days, seed=7)
+    train = City("train")
+    val_days = spread(len(City.dates_of("val")), a.val_days, seed=7)
+    pool = ProcessPoolExecutor(a.workers, initializer=_init, initargs=("val",))
 
     net, target = build_net().to(device), build_net().to(device)
     target.load_state_dict(net.state_dict())
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     replay = Replay(a.buffer, device)
-    agent = Agent(net, replay, device)
+    agent = Agent(net, replay, device, a.move_penalty)
     rng = np.random.default_rng(a.seed)
     log, best = [], np.inf
 
@@ -184,7 +184,7 @@ def main(argv=None):
                "replay": replay.size, "seconds": time.time() - t0}
         if (ep + 1) % a.eval_every == 0 or ep == a.days - 1:
             export(net, OUT / "dqn_last.npz")
-            row["val_empty"], row["val_served"] = evaluate(val, NumpyPolicy(OUT / "dqn_last.npz"), val_days)
+            row["val_empty"], row["val_served"] = evaluate(pool, OUT / "dqn_last.npz", val_days)
             if row["val_empty"] < best:
                 best = row["val_empty"]
                 export(net, OUT / "dqn_best.npz")
@@ -192,6 +192,7 @@ def main(argv=None):
         log.append(row)
         pd.DataFrame(log).to_csv(OUT / "train_log.csv", index=False)
         print(" ".join(f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()), flush=True)
+    pool.shutdown()
     print(f"best validation empty share {best:.4f} -> {OUT / 'dqn_best.npz'}")
 
 

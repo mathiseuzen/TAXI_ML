@@ -12,9 +12,9 @@ Each minute (`FleetSim.step`), in this order:
 |---|---|
 | 1. Tasks end | A taxi that reaches its client starts the trip. A trip or an empty drive that ends leaves the taxi idle in its new zone, with a decision due now. |
 | 2. On / off duty | The number of on-duty taxis of each colour is set to the fleet profile for that weekday and hour (below). Extra taxis go off duty at random among the idle ones (a busy taxi finishes its trip first). Missing taxis come on duty in zones drawn in proportion to that date and hour's pickups. |
-| 3. New clients | In each zone and colour, the number of new clients is Poisson with mean (observed pickups of that date, hour, zone and colour) / 60. Each client gets a destination drawn from the observed flows of the split for that colour, daytype, hour and pickup zone. |
-| 4. Matching | Waiting clients, oldest first, are given an idle taxi of their colour: first in their own zone, then ring by ring in the 8 nearest zones (`K_MATCH`), but only from zones within `MATCH_RADIUS` = 10 minutes of the client. Inside a zone, taxis are taken in random order. A client not matched after `PATIENCE` = 10 minutes is lost. |
-| 5. Decisions | Idle taxis whose decision is due call the policy. Action 0 = stay; the next decision is then in `DECIDE_EVERY` = 10 minutes. Action k = drive empty to the k-th nearest zone (`K` = 8); the taxi decides again when it arrives. |
+| 3. New clients | In each zone and colour, the number of new clients is Poisson with mean (observed pickups of that date, hour, zone and colour) / 60. Each client gets a destination drawn from the observed flows of the split for that colour, daytype, hour and pickup zone. These draws use their own random generator (`drng`), so with the same seed every policy meets exactly the same clients. |
+| 4. Matching | Waiting clients, oldest first, are given an idle taxi of their colour: first in their own zone, then ring by ring in the 8 nearest zones (`K_MATCH`), but only from zones within `MATCH_RADIUS` = 10 minutes of the client. Inside a zone, taxis are taken in random order. A client not matched after `PATIENCE` = 10 minutes is lost; lost clients are counted per zone with a 30-minute exponential decay (`sim.lost`, a feature of the policy). |
+| 5. Decisions | Idle taxis whose decision is due call the policy, in `DECISION_CHUNKS` = 4 groups in random order: each group sees the moves of the groups before it, so the taxis of one zone do not all pick the same move. Action 0 = stay; the next decision is then in `DECIDE_EVERY` = 10 minutes. Action k = drive empty to the k-th nearest zone (`K` = 8); the taxi decides again when it arrives. Run 1 was simulated before the groups existed (one call per minute). |
 
 After the five steps, every on-duty taxi adds one minute to busy or to empty (below).
 
@@ -78,9 +78,10 @@ The simulator allocates 1.1 × the peak of the profile + 5 taxis of each colour,
 |---|---|---|---|
 | step | 1 minute | Time step | Choice |
 | `WARMUP` | 60 min | Simulated before midnight, not measured | Choice, not tuned |
-| `K` | 8 | Zones a taxi can move to (its 8 nearest) | Assumption, same as the archived project |
+| `K` | 8 | Zones a taxi can move to (its 8 nearest) | Assumption, not tuned |
 | `MAX_MOVE` | 20 min | A move longer than this is not offered | Assumption, not tuned |
 | `DECIDE_EVERY` | 10 min | Time between two decisions of a taxi that stays | Assumption, not tuned |
+| `DECISION_CHUNKS` | 4 | Groups in which the taxis deciding in the same minute decide | Choice, not tuned |
 | `K_MATCH` | 8 | Zones searched around a client, in addition to its own | Assumption, not tuned |
 | `MATCH_RADIUS` | 10 min | Furthest a taxi is sent to a client | Assumption, not tuned |
 | `PATIENCE` | 10 min | Time a client waits before being lost | Assumption, not tuned |
@@ -93,7 +94,7 @@ The simulator allocates 1.1 × the peak of the profile + 5 taxis of each colour,
 | fleet level | TLC report, yearly mean | Mean on-duty taxis | Data |
 | demand | observed pickups of the date and hour | Poisson mean of client arrivals | Data |
 | destinations | observed flows of the split | Where a client goes | Data |
-| recent-pickup memory | exponential decay, 30 min | Feature `recent` seen by the policy | Choice, not tuned |
+| recent-pickup and lost-client memory | exponential decay, 30 min | Features `recent` and `lost` seen by the policy | Choice, not tuned |
 | inbound horizon | 15 min | Taxis "about to free up" in a zone (feature and B2) | Choice, not tuned |
 
 None of the constants was tuned to match the real empty share.
@@ -112,6 +113,8 @@ Yellow fleet, rechecked on 2026-11-19 with the code as it is:
 
 The 4 days are the ones `taxi.evaluate` picks with `--days 4` (2025-01-22, 2025-06-29, 2026-03-22, 2026-07-12), seeds 5000 to 5003.
 
+On the 28 test days of run 1 (`eval_test_summary.csv`, yellow): B0 0.632 empty / 0.775 served, B1 0.585 / 0.895, B2 0.568 / 0.921. These were simulated before `DECISION_CHUNKS`; the baselines are run again in the run-3 notebooks.
+
 Reading:
 
 - **B0 is far from reality** (empty 0.64 to 0.74, a quarter to 40 % of clients lost). Taxis that never move pile up where trips end. Real drivers do move, so B0 is a lower bound on behaviour, not a model of it.
@@ -120,7 +123,7 @@ Reading:
 
 ### Why the archived simulator overstated empty time
 
-The archived fleet simulator (`archive/docs/methodology/09-fleet.md`) used 5-minute steps, gave a client only to an idle taxi of the same zone, and lost the extra clients of a zone at once, within the step. A taxi one zone away stayed empty while a client next to it was lost, so both the empty time and the lost clients were too high. It also used 1,000 taxis with a calibrated demand scale (10.1), not the real fleet. The new simulator keeps clients waiting up to 10 minutes and searches nearby zones. Results of the two are not comparable.
+The version before 2026-11-19 used 5-minute steps and gave a client only to an idle taxi of the same zone, lost at once otherwise: a taxi one zone away stayed empty while the client next to it was lost, so empty time and lost clients were both too high. Hence the 10-minute patience and the ring-by-ring search above.
 
 ## Speed
 

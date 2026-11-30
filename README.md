@@ -2,41 +2,62 @@
 
 Machine learning project on the NYC TLC trip records (yellow and green taxis, January 2022 to September 2026).
 
-**Goal:** reduce the share of time a taxi spends without a client (waiting, or driving empty) for the **whole fleet**, by sending idle taxis where the clients will be, by hour and day. Income is not optimised. The share of clients served is reported next to it, so that a policy cannot look good by abandoning clients.
+**Goal:** cut the **empty share** of the whole fleet (on-duty time without a client, waiting or driving empty) by telling idle taxis where to wait. The share of clients served is reported next to it. Driver income is not optimised.
 
-**Model:** one Q-network (Double DQN) shared by every taxi of both fleets, trained in a simulator of the real fleets (≈ 2,200 to 3,100 yellow and 45 to 75 green taxis on the road at a time, from the TLC monthly report). It is compared with three rules: B0 stay put, B1 go to the busiest nearby zone, B2 balance clients and taxis.
+**Methods**, all run in a simulator of the real fleets (about 2,200 to 3,100 yellow and 45 to 75 green taxis on the road, from the TLC monthly report):
 
-The earlier version of the project (single-taxi Q-learning, income objective, older simulator) is in `archive/`. Its results are not comparable with the new ones.
+- rules: B0 stay, B1 go to the busiest nearby zone, B2 balance clients and taxis;
+- DQN (reinforcement learning): one Double DQN shared by every taxi;
+- B3 flow: a central min-cost rebalancing planner, no learning;
+- ES: Evolution Strategies searching a small scoring policy directly on the fleet empty share;
+- **B3 ES**: Evolution Strategies learning the five settings of the B3 planner (the final policy).
+
+## Results (test 2025-2026, 28 days, same clients for every policy)
+
+| Policy | Empty share | Clients served | vs B2 (points, 95 % CI) | Days better than B2 |
+|---|---|---|---|---|
+| B0 stay | 0.637 | 0.768 | +6.46 | 0/28 |
+| B2 balance (best rule, baseline) | 0.573 | 0.914 | 0 | |
+| DQN (run 1 / run 3) | 0.556 / 0.558 | 0.940 | −1.61 / −1.50 | 28/28 |
+| ES (linear rule) | 0.561 | 0.935 | −1.12 | 28/28 |
+| B3 flow | 0.536 | 0.962 | −3.64 | 28/28 |
+| **B3 ES** (chosen on 2024) | **0.526** | **0.970** | **−4.63** [−5.01, −4.24] | **28/28** |
+
+The advantage of B3 ES keeps its sign in all 10 changed simulator settings. Full report: `report/main.pdf`. Method and decisions: `docs/methodology/`.
 
 ## Pipeline
 
-| Step | Command | Where it runs | Output |
+| Step | Command | Where | Output |
 |---|---|---|---|
 | 1. Download the raw data (3.2 GB) | `python -m taxi.download` | local | `data/raw/` |
-| 2. Build the compact tables (≈ 5 min) | `python -m taxi.prepare` | local | `data/processed/` (34 MB) |
-| 3. Build the Kaggle zip | `python kaggle/build_dataset.py` | local | `dist/taxi_fleet_kaggle.zip` |
-| 4. Train, evaluate, draw | `kaggle/taxi_fleet_train.ipynb` | Kaggle, GPU | `taxi_outputs.zip` |
-| 5. Watch the fleet on the map | `python -m taxi.viz` | local | window |
+| 2. Build the compact tables (about 5 min) | `python -m taxi.prepare` | local | `data/processed/` (34 MB) |
+| 3. Build the Kaggle data zip and the notebooks | `python kaggle/build.py` | local | `dist/taxi_fleet_data.zip`, `kaggle/0*.ipynb` |
+| 4. Train, choose, evaluate | the five notebooks below | Kaggle | notebook outputs |
+| 5. Watch the fleet on the map (demo) | `python -m taxi.viz [--split test] [--model file.npz]` | local | window: B3 ES, the rules, B3 flow and the DQN |
+| 6. Draw the report figures | `TAXI_OUT=outputs/run3 python -m taxi.report --out report/figures` | local | `report/figures/` |
 
-Steps 4 can also run locally: `python -m taxi.train`, `python -m taxi.evaluate --split test`, `python -m taxi.report`.
+## On Kaggle
 
-### On Kaggle
+The dataset only holds the data tables (`processed/`: demand, od, zones, fleet); a dataset uploaded for an earlier run works as is. Each notebook carries the `taxi/` code inside it, so rerun `python kaggle/build.py` after any code change.
 
-1. *Datasets > New dataset*: upload `dist/taxi_fleet_kaggle.zip` (Kaggle unzips it).
-2. *Code > New notebook > File > Import notebook*: `kaggle/taxi_fleet_train.ipynb`. Accelerator: GPU. *Add Input*: the dataset of step 1.
-3. *Run all* (≈ 2 h for 500 training days). Download `taxi_outputs.zip` from the *Output* tab and unzip it into `outputs/`.
+1. *Datasets > New dataset*: upload `dist/taxi_fleet_data.zip`.
+2. *Code > New notebook > File > Import notebook*, once per notebook, each with the dataset as input:
+
+| Notebook | Accelerator | What it does |
+|---|---|---|
+| `01_dqn_seed0` | GPU | trains a DQN, seed 0 |
+| `02_dqn_seed1` | GPU | trains a DQN, seed 1 (in parallel with 01) |
+| `03_es` | CPU | Evolution Strategies on the linear rule (in parallel) |
+| `05_es_flow` | CPU | Evolution Strategies on the settings of B3 (in parallel) |
+| `04_final` | CPU | after 01-03 and 05, with their outputs added as inputs: model choice on 2024, test years once, sensitivity |
 
 ## Data split
 
 | Split | Years | Used for |
 |---|---|---|
-| train | 2022-2023 | the simulated days the model learns on; the demand forecast that the taxis see |
-| val | 2024 | choosing the saved model |
+| train | 2022-2023 | training days; the demand forecast the taxis see |
+| val | 2024 | every choice: checkpoint, seed, method |
 | test | 2025-2026 | the final comparison, once |
-
-## The map
-
-`python -m taxi.viz [--split test] [--model outputs/dqn_best.npz]`: the zones coloured by client demand (heatmap), the taxis moving on it (client on board, idle, driving empty), and sliders for the day, the hour, the demand level and the speed; buttons for the policy and the fleet colour. The DQN is offered when its model file exists.
 
 ## Installation
 
@@ -49,12 +70,17 @@ pip install -r requirements.txt   # torch is only needed to train
 ## Repository
 
 ```
-taxi/            the package: config, download, prepare, sim, policies, model, train, evaluate, report, viz
-kaggle/          build_dataset.py (zip for Kaggle) and taxi_fleet_train.ipynb
-docs/methodology 00-journal (decisions and log), 01-data, 02-simulator, 03-model
-docs/reference/  TLC user guide and data dictionaries (PDF)
-archive/         the earlier version: code, figures, notes
+taxi/              the package: download, prepare, sim, policies, model, train, flow, es, evaluate, sensitivity, report, viz
+kaggle/            build.py and the five notebooks it writes
+docs/methodology/  00-journal (decisions and log), 01-data, 02-simulator, 03-model
+docs/reference/    TLC user guide and data dictionaries (PDF)
+models/            dqn_v1.npz (run-1 DQN, packed into the final notebook), b3_es.npz (the final policy B3 ES)
+outputs/run3/      CSV results of the final Kaggle run (validation, test, sensitivity, learning logs)
+report/            the LaTeX report (main.tex, main.pdf) and its figures
+presentation/      the slides (.pptx and .pdf) and demo.gif (B2 vs B3 ES on the map, same day and clients)
 data/, outputs/, dist/   not versioned
 ```
 
-**Yellow vs green:** yellow taxis may pick up anywhere. Green taxis may only pick up street hails outside Manhattan below W 110 St / E 96 St and outside the airports; in the simulator a green taxi only serves green clients and only moves to zones where green pickups exist.
+The earlier version (single-taxi Q-learning, income objective) is in git history only, last in commit `c2be716` (`archive/`).
+
+**Yellow vs green:** yellow taxis may pick up anywhere. Green taxis may not pick up street hails in Manhattan below W 110 St / E 96 St nor at the airports; in the simulator a green taxi serves only green clients and moves only to zones where green pickups exist.

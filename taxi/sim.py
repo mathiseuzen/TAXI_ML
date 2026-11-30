@@ -26,6 +26,7 @@ MATCH_RADIUS = 10.0  # minutes: a taxi further than this from the client is not 
 PATIENCE = 10  # minutes a client waits before giving up
 PICKUP_SAME_ZONE = 3.0  # minutes to reach a client in the taxi's own zone
 DECIDE_EVERY = 10  # minutes between two decisions of a taxi that stays idle
+DECISION_CHUNKS = 4  # groups in which the taxis that decide in the same minute decide, one group after the other
 MAX_MOVE = 20.0  # minutes: moves longer than this are not offered
 SHAPE_MIX = 0.5  # on-duty profile = level x (SHAPE_MIX x shape of occupied taxis + (1 - SHAPE_MIX)); an assumption
 DUR_SIGMA = 0.3  # spread of a trip's duration around the mean of its zone pair (lognormal)
@@ -176,12 +177,14 @@ class FleetSim:
         self.next_dec = np.full(self.n, np.inf)
         self.empty_min = np.zeros(self.n)  # cumulated, used for the rewards
         self.busy_min = np.zeros(self.n)
+        self.move_min = np.zeros(self.n)
         self.q_zone = np.zeros(0, "int16")  # waiting clients
         self.q_type = np.zeros(0, "int8")
         self.q_dest = np.zeros(0, "int16")
         self.q_t = np.zeros(0)
         self.q_noise = np.zeros(0)  # duration factor of the client's trip, drawn when the client appears
         self.recent = np.zeros((2, N_ZONES))  # pickups of the last ~30 minutes (exponential decay)
+        self.lost = np.zeros((2, N_ZONES))  # clients who gave up in the last ~30 minutes (exponential decay)
         self.t = -warmup
         self.res = Result()
         self.on_off = getattr(policy, "on_off", None)  # hook: the trainer closes the transitions of taxis going off duty
@@ -252,6 +255,7 @@ class FleetSim:
                 np.add.at(self.res.arrived[:, h], ct, 1)
             np.add.at(self.recent, (ct, z), 1)
         self.recent *= np.exp(-1 / 30)
+        self.lost *= np.exp(-1 / 30)
 
         # 4. matching, ring by ring around the client's zone
         if self.q_zone.size:
@@ -260,18 +264,21 @@ class FleetSim:
         # 5. decisions
         d = np.flatnonzero((self.state == IDLE) & (self.next_dec <= t))
         if d.size:
-            a = np.asarray(self.policy(self, d))
-            mv = a > 0
-            self.next_dec[d[~mv]] = t + DECIDE_EVERY
-            if mv.any():
-                m = d[mv]
-                to = c.NBR[self.zone[m], a[mv] - 1]
-                dur = c.TT[h, self.zone[m], to]
-                self.state[m], self.dest[m], self.t_free[m] = MOVE, to, t + dur
-                self.seg[m] = np.stack([self.zone[m], to, np.full(m.size, t), t + dur], 1)
-                self.next_dec[m] = np.inf
-                if measured:
-                    np.add.at(self.res.moves[:, h], self.type[m], 1)
+            # the taxis that decide in this minute do it in DECISION_CHUNKS groups, in random order: a group sees the
+            # moves of the previous ones (idle and incoming taxis are recounted), so they do not all pick the same zone
+            for dg in np.array_split(rng.permutation(d), min(DECISION_CHUNKS, d.size)):
+                a = np.asarray(self.policy(self, dg))
+                mv = a > 0
+                self.next_dec[dg[~mv]] = t + DECIDE_EVERY
+                if mv.any():
+                    m = dg[mv]
+                    to = c.NBR[self.zone[m], a[mv] - 1]
+                    dur = c.TT[h, self.zone[m], to]
+                    self.state[m], self.dest[m], self.t_free[m] = MOVE, to, t + dur
+                    self.seg[m] = np.stack([self.zone[m], to, np.full(m.size, t), t + dur], 1)
+                    self.next_dec[m] = np.inf
+                    if measured:
+                        np.add.at(self.res.moves[:, h], self.type[m], 1)
 
         # 6. accounting of this minute
         on = self.state != OFF
@@ -279,6 +286,7 @@ class FleetSim:
         drive = (self.state == PICKUP) | (self.state == MOVE)
         self.busy_min += busy
         self.empty_min += on & ~busy
+        self.move_min += self.state == MOVE  # repositioning drives only (not the drive to a client)
         if measured:
             for ct in (0, 1):
                 mine = self.type == ct
@@ -333,6 +341,9 @@ class FleetSim:
                 np.add.at(self.res.served[:, h], qt[ci][m], 1)
                 np.add.at(self.res.wait[:, h], qt[ci][m], (t - q0[ci] + pick)[m])
         keep = left & (t - q0 < PATIENCE)
+        gone = left & ~keep
+        if gone.any():
+            np.add.at(self.lost, (qt[gone], qz[gone]), 1)
         self.q_zone, self.q_type, self.q_dest, self.q_t, self.q_noise = qz[keep], qt[keep], qd[keep], q0[keep], qn[keep]
 
     def run(self, until=24 * 60):

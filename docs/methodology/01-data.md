@@ -24,7 +24,7 @@ The rules are in `read_month` (`taxi/prepare.py`). A trip is kept only if it pas
 
 | Rule (code) | Yellow | Green | Total | Share of all trips | Decision | Reason |
 |---|---|---|---|---|---|---|
-| Pickup and dropoff zone in 1-263 (`pu.between(1, N_ZONES) & do.between(1, N_ZONES)`) | 2,425,979 | 47,661 | 2,473,640 | 1.21 % | **Remove** | Zone 264 is "Unknown" and 265 is "Outside of NYC" in the lookup: the trip cannot be placed on the map. Zone 1 (Newark Airport) is kept, unlike in the archived project, because it has a shape and real trips. |
+| Pickup and dropoff zone in 1-263 (`pu.between(1, N_ZONES) & do.between(1, N_ZONES)`) | 2,425,979 | 47,661 | 2,473,640 | 1.21 % | **Remove** | Zone 264 is "Unknown" and 265 is "Outside of NYC" in the lookup: the trip cannot be placed on the map. Zone 1 (Newark Airport) is kept: it has a shape and real trips. |
 | Duration 1-180 minutes (`dur.between(1, 180)`) | 3,482,464 | 120,051 | 3,602,515 | 1.76 % | **Remove** | The trip durations feed the simulator directly (a served client keeps the taxi busy for that time). Under 1 minute (3,448,918 trips, including dropoff before pickup) is a meter error or a cancelled trip; over 3 hours (153,597 trips) is almost always a meter left running. No missing time was found (0 rows). |
 | Pickup inside the month of the file | 2,996 | 875 | 3,871 | 0.002 % | **Remove** | A file holds one month. A pickup outside it is a bad timestamp and would put the trip on a wrong date. |
 | **Kept** (all three) | **195,783,744** | **3,118,535** | **198,902,279** | **97.2 %** | | Matches the total printed by `python -m taxi.prepare` and the sum of `n` in both compact tables. |
@@ -33,7 +33,7 @@ The rules are in `read_month` (`taxi/prepare.py`). A trip is kept only if it pas
 
 ### What is not filtered, and why
 
-Fare, distance, payment type, passenger count and every other column are not read at all. The project measures time with and without a client ([03](03-model.md)), not income. A trip with a zero or negative fare is still a client a taxi picked up and carried, so it counts as demand and as busy time. This differs from the archived project, which used fares and distances and blanked the bad ones.
+Fare, distance, payment type, passenger count and every other column are not read at all. The project measures time with and without a client ([03](03-model.md)), not income. A trip with a zero or negative fare is still a client a taxi picked up and carried, so it counts as demand and as busy time.
 
 The 1-minute and 180-minute limits are choices of this project, not TLC rules. Reason for the exact values: to be confirmed.
 
@@ -48,7 +48,7 @@ Written by `taxi/prepare.py` to `data/processed/`. Type 0 = yellow, 1 = green. Z
 | `zones.npz` | zone index 0-262 | `cx`, `cy` (area-weighted centroid, feet), `borough`, `borough_names`, `name`, `ring_xy`, `ring_offsets`, `ring_zone` (354 outline rings, about 60 points each) | 263 zones | 0.14 MB | Distances, map |
 | `fleet.csv` | type, year, month | `vehicles_per_day`, `hours_per_vehicle`, `trips_per_day`, `minutes_per_trip`, `on_road`, `occupancy` | 110 (55 months × 2 types) | 7 KB | Fleet size in the simulator |
 
-The four tables total about 34.6 MB. They are what `kaggle/build_dataset.py` packs, with the `taxi/` package, into the zip uploaded to Kaggle.
+The four tables total about 34.6 MB. They are the whole Kaggle dataset (`python kaggle/build.py` zips them into `dist/taxi_fleet_data.zip`); the code travels inside each notebook.
 
 - `daytype` is 0 for Monday-Friday and 1 for Saturday-Sunday. Public holidays are not marked.
 - `hour` is the hour of the pickup. A trip is attached to the hour and date it started.
@@ -85,7 +85,7 @@ Chronological, by calendar year (`YEARS` in `taxi/config.py`).
 
 Inside a split, the simulator uses that split's own observed pickups (which clients appear) and flows (where they go and how long the trip lasts). Everything a policy sees as a forecast, and the empty-drive travel times, come from the train years only, so nothing of the evaluated period enters a decision.
 
-The archived project used train 2022-2024 and test 2025-2026. 2024 was moved to a validation year so that the model can be chosen without touching the test years. Cost: two years of training data instead of three.
+2024 is a validation year so that the model can be chosen without touching the test years. Cost: two years of training data instead of three.
 
 ## Related notes
 
